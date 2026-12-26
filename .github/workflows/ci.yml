@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Check PR updates once and tag releases from a checked main commit.
+  # Use workflow_dispatch to check an unmerged branch or a standalone tag.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
