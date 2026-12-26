@@ -107,13 +107,20 @@ function qualityLabel(f: RawFormat): string {
   return f.format_id
 }
 
-export function parseVideoFormats(formats: RawFormat[]): VideoFormat[] {
+export function parseVideoFormats(formats: RawFormat[], extractorKey?: string): VideoFormat[] {
   // Some extractors (X/Twitter's direct MP4 variants, for one) report no
   // codecs at all: vcodec/acodec are null rather than 'none'. A format with
   // dimensions is a video regardless of whether the codec is known.
-  const videos = formats.filter(
-    (f) => (f.vcodec && f.vcodec !== 'none') || (!f.vcodec && (f.height || f.width))
-  )
+  const videos = formats.filter((f) => {
+    if (f.vcodec) return f.vcodec !== 'none'
+    if (f.height || f.width) return true
+    // A bare HTML <video src="...mp4"> can have no codec or dimensions
+    // until playback. Keep that single direct file without guessing tracks.
+    return extractorKey === 'HTML5MediaEmbed' && formats.length === 1 &&
+      (f.protocol === 'http' || f.protocol === 'https') &&
+      (f.ext === 'mp4' || f.ext === 'webm') && (!f.acodec || f.acodec === 'none') &&
+      !f.abr && !f.asr && !f.tbr && !f.audio_channels && !!f.format_id
+  })
   const mapped: VideoFormat[] = videos.map((f) => {
     const { size, approx } = pickSize(f)
     const acodecKnown = !!f.acodec && f.acodec !== 'none'
@@ -135,7 +142,7 @@ export function parseVideoFormats(formats: RawFormat[]): VideoFormat[] {
       // acodec 'none' is an explicit "video only". A fully unknown pair
       // (direct http MP4s) is in practice a muxed progressive file.
       isProgressive: acodecKnown || (!vcodecKnown && f.acodec !== 'none'),
-      qualityLabel: qualityLabel(f)
+      qualityLabel: !vcodecKnown && !f.height && !f.width ? 'Original' : qualityLabel(f)
     }
   })
 
@@ -189,8 +196,8 @@ export function parseAudioGroups(
       (f) =>
         f.acodec &&
         f.acodec !== 'none' &&
-        f.vcodec &&
-        f.vcodec !== 'none'
+        f.vcodec !== 'none' &&
+        (f.vcodec || f.height || f.width)
     )
   ) {
     const language = primaryLanguage
@@ -395,7 +402,7 @@ export async function analyze(
   const preview = pickPreview(formats0(raw))
 
   const formats = raw.formats || []
-  const videoFormats = parseVideoFormats(formats)
+  const videoFormats = parseVideoFormats(formats, raw.extractor_key)
   const { groups, multiLanguage } = parseAudioGroups(formats, raw.language ?? null)
   const subtitleLanguages = parseSubtitles(raw)
 

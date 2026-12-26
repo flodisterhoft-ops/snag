@@ -1,4 +1,11 @@
-import type { AudioFormat, VideoContainer, VideoFormat } from './types'
+import type { AudioFormat, MediaInfo, VideoContainer, VideoFormat } from './types'
+
+// Only the full source can tell us whether audio is absent. A user's
+// language or container choice can also leave zero compatible tracks.
+export function isVideoOnlySource(info: Pick<MediaInfo, 'videoFormats' | 'audioGroups' | 'hasMultipleAudioLanguages'>): boolean {
+  return info.videoFormats.length > 0 && !info.hasMultipleAudioLanguages &&
+    info.audioGroups.length === 0 && info.videoFormats.every(f => !f.isProgressive && f.acodec === 'none')
+}
 
 export const CONTAINER_CODEC_PATTERNS: Record<
   Exclude<VideoContainer, 'mkv'>,
@@ -123,7 +130,8 @@ function renditionKey(format: VideoFormat): string {
 export function filterVideoFormatsForContainer(
   container: VideoContainer,
   videoFormats: VideoFormat[],
-  audioFormats: AudioFormat[]
+  audioFormats: AudioFormat[],
+  videoOnly = false
 ): VideoFormat[] {
   const mergeAudio = findCompatibleAudioFormat(container, audioFormats)
   const compatible = videoFormats.filter(
@@ -134,7 +142,7 @@ export function filterVideoFormatsForContainer(
         format.acodec,
         format.isProgressive,
         format.ext
-      ) && (format.isProgressive || !!mergeAudio)
+      ) && (format.isProgressive || !!mergeAudio || videoOnly)
   )
 
   if (container === 'mkv') return compatible

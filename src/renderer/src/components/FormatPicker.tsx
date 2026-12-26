@@ -15,7 +15,8 @@ import { useStore } from '../store'
 import {
   filterVideoFormatsForContainer,
   findCompatibleAudioFormat,
-  formatContainerSource
+  formatContainerSource,
+  isVideoOnlySource
 } from '@shared/container'
 
 export interface FormatSelection {
@@ -172,14 +173,15 @@ export function containerCellHint(
 
 // The single row shown per container in best mode: highest resolution, then
 // highest fps, then the stream pickContainerVideo prefers.
-function bestRowFor(
+export function bestRowFor(
   container: VideoContainer,
   info: MediaInfo,
   selectedGroups: AudioLanguageGroup[],
   targetHeight?: number
 ): BestRow | null {
   const primaryFormats = selectedGroups[0]?.formats ?? EMPTY_AUDIO_FORMATS
-  const candidates = filterVideoFormatsForContainer(container, info.videoFormats, primaryFormats).filter(
+  const videoOnly = isVideoOnlySource(info)
+  const candidates = filterVideoFormatsForContainer(container, info.videoFormats, primaryFormats, videoOnly).filter(
     (format) => !info.hasMultipleAudioLanguages || !format.isProgressive
   )
   if (candidates.length === 0) return null
@@ -196,7 +198,7 @@ function bestRowFor(
     : selectedGroups
         .map((g) => findCompatibleAudioFormat(container, g.formats))
         .filter((f): f is AudioFormat => !!f)
-  if (!video.isProgressive && audioTracks.length === 0) return null
+  if (!video.isProgressive && !videoOnly && audioTracks.length === 0) return null
 
   let totalSize: number | null = video.filesize
   let sizeIsApprox = video.filesizeIsApprox
@@ -225,6 +227,7 @@ export function FormatPicker({
   const { updateSettings } = useStore()
   const hasVideo = info.videoFormats.length > 0
   const hasAudio = info.audioGroups.length > 0
+  const videoOnly = isVideoOnlySource(info)
 
   const [kind, setKind] = useState<DownloadKind>('video')
   const [bestMode, setBestMode] = useState<boolean>(settings.bestQualityMode)
@@ -360,8 +363,8 @@ export function FormatPicker({
 
   const selectedAudioFormats = selectedGroups[0]?.formats ?? EMPTY_AUDIO_FORMATS
   const selectableVideos = useMemo(
-    () => filterVideoFormatsForContainer(container, info.videoFormats, selectedAudioFormats),
-    [container, info.videoFormats, selectedAudioFormats]
+    () => filterVideoFormatsForContainer(container, info.videoFormats, selectedAudioFormats, videoOnly),
+    [container, info.videoFormats, selectedAudioFormats, videoOnly]
   )
   const selectedVideo = selectableVideos.find((f) => f.formatId === videoId) ?? null
   const bestVideo = selectableVideos[0] ?? null
@@ -458,10 +461,10 @@ export function FormatPicker({
       mergeContainer: container,
       audioLanguage: selectedGroups[0]?.language ?? null,
       selectionLabel: label,
-      valid: !!selectedVideo && (selectedVideo.isProgressive || audioTracks.length > 0)
+      valid: !!selectedVideo && (videoOnly || selectedVideo.isProgressive || audioTracks.length > 0)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, videoId, container, langKeys, audioLangKey, audioFmt, info.id, selectedVideo])
+  }, [kind, videoId, container, langKeys, audioLangKey, audioFmt, info.id, selectedVideo, videoOnly, hasAudio])
 
   useEffect(() => {
     onChange(selection)
@@ -516,7 +519,11 @@ export function FormatPicker({
     <div className="picker">
       <div className="picker-main">
         <div className="picker-head">
-          <Segmented size="sm" options={kindOptions} value={kind} onChange={setKind} />
+          {hasVideo && !hasAudio ? (
+            <span className="kind-tab"><Icon name="video" size={15} /> {videoOnly ? 'Video only' : 'Video'}</span>
+          ) : (
+            <Segmented size="sm" options={kindOptions} value={kind} onChange={setKind} />
+          )}
           {kind === 'video' && hasVideo && (
             <button
               className="btn-mini ghost picker-mode"
@@ -654,7 +661,7 @@ export function FormatPicker({
                           {f.dynamicRange && f.dynamicRange !== 'SDR' && (
                             <span className="tag tag-hdr">{f.dynamicRange}</span>
                           )}
-                          {f.isProgressive && <span className="tag">with audio</span>}
+                          {f.isProgressive && f.acodec !== 'none' && <span className="tag">with audio</span>}
                         </span>
                         <span className="ft-codec">{f.vcodec || '—'}</span>
                         <span className="ft-ext">{formatContainerSource(container, f.ext)}</span>
