@@ -162,6 +162,11 @@ npm run validate:tools  # validate immutable tool pins and SHA-256 values
 npm run dist            # installer + portable exe in ./dist
 ```
 
+Type checks reuse TypeScript's build information in `node_modules/.cache/snag`.
+Run `npm run typecheck -- --force` for a clean check after restoring files with
+older timestamps or changing dependencies outside `npm ci`. To skip npm startup
+during local checks, use `node node_modules/typescript/bin/tsc -b --noEmit`.
+
 Dev builds can use `yt-dlp`/`ffmpeg` from your PATH. `npm run dist` does **not** copy
 arbitrary PATH programs: it downloads the exact Windows x64 releases pinned in
 [`TOOLS_MANIFEST.json`](build/tools/TOOLS_MANIFEST.json), verifies every SHA-256 value,
