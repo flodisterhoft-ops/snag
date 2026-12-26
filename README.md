@@ -169,6 +169,12 @@ and fails if any byte differs. The resulting package includes both tools and the
 license/build notices. Windows **Developer Mode** (or an administrator terminal) may be
 needed once so electron-builder can extract its own packaging toolchain.
 
+Windows CI runs on pull requests and pushes to `main`. Before tagging a release,
+check that **Windows checks** passed for the exact commit on `main`. Tags and
+branch pushes outside pull requests no longer start separate builds. To test
+an unmerged branch or a standalone tag, run `gh workflow run ci.yml --ref REF`
+with the branch or tag in place of `REF`.
+
 ## ❓ FAQ
 
 **Is this legal?**
