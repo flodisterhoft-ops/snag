@@ -38,7 +38,8 @@
     return Math.min(1.6, Math.max(1, Math.max(innerWidth, screen.width || 0) / 1920))
   }
 
-  let disabled = false
+  // Wait for the per-site preference before starting any discovery.
+  let disabled = true
   const buttons = new Map() // <video> element -> its button element
   const analysisByUrl = new Map()
   let prefetchTimer = null
@@ -1312,7 +1313,7 @@
   // element added anywhere (a new post, a player putting in its <video>)
   // calls for another walk.
   const videoRoots = new Set()
-  const watchedRoots = new WeakSet()
+  let watchedRoots = new WeakSet()
   let shadowScanAt = -Infinity
   let shadowDirty = true
   function addsElements(records) {
@@ -2276,14 +2277,14 @@
   let scheduled = false
   const liveVideos = document.getElementsByTagName('video')
   function schedule() {
-    if (scheduled) return
+    if (scheduled || disabled || document.visibilityState !== 'visible') return
     // Frames without any video (live chat, ads, widgets) have nothing to
     // place; skip the work their constant DOM changes would trigger.
     if (!liveVideos.length && !videoRoots.size && !buttons.size && !thumbBtn && !panel) return
     scheduled = true
     requestAnimationFrame(() => {
       scheduled = false
-      refresh()
+      if (!disabled && document.visibilityState === 'visible') refresh()
     })
   }
 
@@ -2310,14 +2311,54 @@
     for (const btn of buttons.values()) btn.classList.remove('snag-near')
   })
 
+  const pageObserver = new MutationObserver((records) => {
+    if (!shadowDirty && addsElements(records)) shadowDirty = true
+    schedule()
+  })
+  let heartbeat = null
+  function syncDiscovery() {
+    if (disabled || document.visibilityState !== 'visible') {
+      clearInterval(heartbeat)
+      heartbeat = null
+      clearTimeout(prefetchTimer)
+      prefetchTimer = prefetchUrl = null
+      clearTimeout(thumbPrefetchTimer)
+      thumbPrefetchTimer = null
+      pageObserver.disconnect()
+      rootObserver.disconnect()
+      watchedRoots = new WeakSet()
+      videoRoots.clear()
+      shadowScanAt = -Infinity
+      return
+    }
+    if (heartbeat !== null) return
+    pageObserver.observe(document.documentElement, { childList: true, subtree: true })
+    maybeScanShadowRoots()
+    schedule()
+    // Catch layout shifts without DOM mutations and late shadow roots.
+    heartbeat = setInterval(() => {
+      maybeScanShadowRoots()
+      if (buttons.size || liveVideos.length || videoRoots.size) schedule()
+    }, 800)
+  }
+
+  function applySites(sites) {
+    disabled = isDisabledHere(sites)
+    if (disabled) {
+      closePanel(true)
+      hideThumbButton()
+      for (const btn of buttons.values()) btn.remove()
+      buttons.clear()
+    }
+    syncDiscovery()
+  }
+
+  let preferenceChanged = false
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.disabledSites) {
+      preferenceChanged = true
       const was = disabled
-      disabled = isDisabledHere(changes.disabledSites.newValue)
-      if (disabled) {
-        closePanel(true)
-        hideThumbButton()
-      }
+      applySites(changes.disabledSites.newValue)
       // The switch lives in the right-click menu; say what just happened so
       // a stray click cannot make the button vanish without a trace.
       if (was !== disabled && window === window.top && document.visibilityState === 'visible') {
@@ -2328,33 +2369,16 @@
             : 'Right-click the page and open Snag for Chrome to hide it here again.'
         )
       }
-      schedule()
     }
   })
 
-  new MutationObserver((records) => {
-    if (!shadowDirty && addsElements(records)) shadowDirty = true
-    schedule()
-  }).observe(document.documentElement, {
-    childList: true,
-    subtree: true
-  })
   addEventListener('scroll', schedule, { passive: true, capture: true })
   addEventListener('resize', schedule, { passive: true })
   document.addEventListener('fullscreenchange', schedule)
-  // Layout can shift without DOM mutations (player resizes, lazy CSS) — cheap
-  // heartbeat, but only on pages that actually have a video.
-  setInterval(() => {
-    if (document.visibilityState === 'visible') maybeScanShadowRoots()
-    if (buttons.size || liveVideos.length || videoRoots.size) schedule()
-  }, 800)
+  document.addEventListener('visibilitychange', syncDiscovery)
 
-  chrome.storage.local
-    .get('disabledSites')
-    .then(({ disabledSites = [] }) => {
-      disabled = isDisabledHere(disabledSites)
-      maybeScanShadowRoots()
-      schedule()
-    })
-    .catch(() => schedule())
+  // A menu change can arrive while the initial storage read is in flight.
+  chrome.storage.local.get('disabledSites').catch(() => ({})).then(({ disabledSites = [] }) => {
+    if (!preferenceChanged) applySites(disabledSites)
+  })
 })()
