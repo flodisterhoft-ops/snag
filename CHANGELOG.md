@@ -3,6 +3,12 @@
 Every published Snag update is recorded here. The same release notes are shown
 inside Snag before an update is installed.
 
+## 1.8.18 — 2026-12-26
+
+- Snag and its Chrome extension can now download videos that have no audio track. If the source has sound, Snag still checks that the selected format can keep it.
+- The picker recognizes a single direct MP4 or WebM on an HTML video page even when the site omits the resolution and codec.
+- The Chrome extension pauses its search for videos in hidden tabs and on sites where you turned off the Snag button. It resumes when you return or turn the button back on.
+
 ## 1.8.17 — 2026-10-23
 
 - Security: Snag no longer trusts eMudhra's emSign certificate authorities, some of whose keys were compromised. Until now an attacker on your network could have posed as GitHub to fake Snag's update check or hand Snag a fake update. The Node.js and Chromium built into Snag still trusted them, and Snag can't move to fixed versions until Electron ships them.

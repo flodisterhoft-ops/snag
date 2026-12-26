@@ -274,7 +274,9 @@
   }
 
   function compatibleAudio(container, group) {
-    const ok = (group.formats || []).filter((f) => audioOk(container, f))
+    // An empty ID is the app's extraction fallback for muxed files, not a
+    // separate audio stream that can be joined to another video.
+    const ok = (group.formats || []).filter((f) => f.formatId && audioOk(container, f))
     ok.sort((a, b) => {
       const nativeA = container === 'mp4' ? a.ext === 'm4a' : a.ext === 'webm'
       const nativeB = container === 'mp4' ? b.ext === 'm4a' : b.ext === 'webm'
@@ -298,11 +300,21 @@
       rows.find((r) => r.container === preferred) || rows[0] || null
   }
 
+  // Match the desktop picker. An incompatible audio choice must never
+  // turn a source with sound into a silent download.
+  function isVideoOnlySource(info) {
+    return info.videoFormats?.length > 0 && !info.hasMultipleAudioLanguages &&
+      info.audioGroups?.length === 0 && info.videoFormats.every((f) => !f.isProgressive && f.acodec === 'none')
+  }
+
   // Best stream for each container at the explicitly selected resolution.
   function rowsForQuality(info, selectedGroups, targetHeight) {
     const rows = []
+    const videoOnly = isVideoOnlySource(info)
     for (const container of ['mp4', 'mkv', 'webm']) {
+      const audio = selectedGroups.map((g) => compatibleAudio(container, g)).filter(Boolean)
       const candidates = (info.videoFormats || []).filter((f) => {
+        if (!f.isProgressive && !videoOnly && !audio.length) return false
         if (info.hasMultipleAudioLanguages && f.isProgressive) return false
         if (!videoOk(container, f)) return false
         if (f.isProgressive && f.acodec && f.acodec !== 'none' && !AUDIO_COMPAT[container].test(f.acodec)) return false
@@ -320,10 +332,7 @@
       pool.sort((a, b) => h264First(a, b) || (a.filesize ?? Infinity) - (b.filesize ?? Infinity) || (b.tbr || 0) - (a.tbr || 0))
       const video = pool[0]
 
-      const tracks = video.isProgressive
-        ? []
-        : selectedGroups.map((g) => compatibleAudio(container, g)).filter(Boolean)
-      if (!video.isProgressive && !tracks.length) continue
+      const tracks = video.isProgressive ? [] : audio
 
       let total = video.filesize
       let approx = video.filesizeIsApprox
@@ -784,6 +793,7 @@
       const line = []
       if (state.info.durationString) line.push(state.info.durationString)
       else if (state.info.isLive) line.push('Live')
+      if (isVideoOnlySource(state.info)) line.push('Video only')
       line.push(hostLabel())
       const head = buildHead(state.info.title, state.info.thumbnail || meta.thumbnail, line.join(' · '))
 
@@ -799,7 +809,8 @@
       const videoView = el('div', null)
       const audioView = el('div', 'audio-view')
       audioView.style.display = 'none'
-      mid.append(seg, videoView, audioView)
+      if (state.groups.length) mid.appendChild(seg)
+      mid.append(videoView, audioView)
 
       // Footer: Download, and a small Share button (download, then hand the
       // file to a share app). Progress lives in the corner toast.
