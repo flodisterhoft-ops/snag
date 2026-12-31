@@ -30,6 +30,8 @@ export interface VideoFormat {
   formatNote: string
   dynamicRange: string | null
   isProgressive: boolean
+  // The site stores this stream as an MP4 file.
+  mp4File?: boolean
   qualityLabel: string
 }
 

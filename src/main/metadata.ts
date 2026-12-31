@@ -3,6 +3,7 @@ import { promisify } from 'util'
 import { languageLabel } from '@shared/languages'
 import { YOUTUBE_CLIENT_ARGS, YOUTUBE_FAST_CLIENT_ARGS, isYouTubeUrl } from './args'
 import { AnalysisCache } from './analysisCache'
+import { readMp4Header, remoteBytes, type Mp4Header } from './mp4Header'
 import {
   locateYtdlp,
   runYtdlpJson,
@@ -42,9 +43,11 @@ export interface RawFormat {
   resolution?: string | null
   url?: string
   protocol?: string
+  container?: string | null
+  http_headers?: Record<string, string>
 }
 
-interface RawInfo {
+export interface RawInfo {
   id: string
   title?: string
   fulltitle?: string
@@ -72,7 +75,7 @@ function codecFamily(codec: string | undefined): string {
 function friendlyVcodec(codec: string): string {
   const fam = codecFamily(codec)
   if (fam.startsWith('avc') || fam === 'h264') return 'H.264'
-  if (fam.startsWith('hev') || fam === 'h265') return 'H.265'
+  if (/^(hev|hvc)/.test(fam) || fam === 'h265') return 'H.265'
   if (fam.startsWith('av01') || fam === 'av1') return 'AV1'
   if (fam.startsWith('vp9') || fam === 'vp09') return 'VP9'
   if (fam.startsWith('vp8')) return 'VP8'
@@ -142,6 +145,8 @@ export function parseVideoFormats(formats: RawFormat[], extractorKey?: string): 
       // acodec 'none' is an explicit "video only". A fully unknown pair
       // (direct http MP4s) is in practice a muxed progressive file.
       isProgressive: acodecKnown || (!vcodecKnown && f.acodec !== 'none'),
+      // HLS copies call themselves mp4 too, but are not stored as one.
+      mp4File: f.ext === 'mp4' && !/m3u8/i.test(f.protocol || ''),
       qualityLabel: !vcodecKnown && !f.height && !f.width ? 'Original' : qualityLabel(f)
     }
   })
@@ -396,7 +401,7 @@ export async function analyze(
   // The playlist probe is a second yt-dlp run; start it alongside the main
   // analysis instead of after it so playlist links do not take twice as long.
   const [raw, playlist] = await Promise.all([
-    analyzeRaw(trimmed, ytdlpOverride, extraArgs),
+    analyzeRaw(trimmed, ytdlpOverride, extraArgs).then(describeFiles),
     getPlaylistInfo(trimmed, ytdlpOverride, extraArgs)
   ])
   const preview = pickPreview(formats0(raw))
@@ -449,6 +454,54 @@ async function analyzeRaw(
 
 function formats0(raw: RawInfo): RawFormat[] {
   return raw.formats || []
+}
+
+// Complete files that yt-dlp lists without their contents: Facebook's sd and
+// hd, a bare .mp4 link, and Instagram's when signed out. Signed in, Instagram
+// labels them with the codec of its separate streams instead. They are the
+// only H.264 a recent reel has.
+function needsHeader(f: RawFormat, extractorKey = ''): boolean {
+  if (!f.url?.startsWith('https:') || f.protocol !== 'https') return false
+  if (!/^(mp4|m4v|mov)$/.test(f.ext || '')) return false
+  if (extractorKey.startsWith('Instagram')) return f.container !== 'mp4_dash'
+  return !f.vcodec && !f.height && !f.width
+}
+
+const MAX_HEADERS = 4
+const HEADER_TIMEOUT_MS = 4000
+
+// Fills in what those files hold, from their own headers. One that cannot be
+// read stays as yt-dlp listed it.
+export async function describeFiles(raw: RawInfo): Promise<RawInfo> {
+  const formats = formats0(raw)
+  const unclear = formats.filter((f) => needsHeader(f, raw.extractor_key))
+  if (unclear.length === 0) return raw
+
+  // Instagram lists one file three times.
+  const byUrl = new Map(unclear.map((f) => [f.url as string, f]))
+  const signal = AbortSignal.timeout(HEADER_TIMEOUT_MS)
+  const headers = new Map<string, Mp4Header>()
+  await Promise.all(
+    [...byUrl].slice(0, MAX_HEADERS).map(async ([url, f]) => {
+      try {
+        headers.set(url, await readMp4Header(remoteBytes(url, f.http_headers ?? {}, signal)))
+      } catch (err) {
+        console.warn('[snag] Could not read a video file header:', (err as Error).message)
+      }
+    })
+  )
+
+  const duration = raw.duration ?? [...headers.values()].find((h) => h.duration)?.duration ?? null
+  return {
+    ...raw,
+    duration,
+    formats: formats.map((f) => {
+      const header = unclear.includes(f) ? headers.get(f.url as string) : undefined
+      if (!header) return f
+      const { vcodec, acodec, width, height } = header
+      return { ...f, vcodec, acodec, width, height }
+    })
+  }
 }
 
 // Shared by the app windows and the extension's loopback API, so a hover

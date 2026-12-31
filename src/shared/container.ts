@@ -60,17 +60,21 @@ export function isAudioCodecCompatible(container: VideoContainer, codec: string)
 // eventual audio codec, so only validate audio for progressive (muxed) rows.
 // Sources with unknown codecs (X/Twitter's direct MP4 variants) count as
 // compatible when they are already stored in the target container family.
+// VP9 is WebM's codec, so an MP4 takes it only from a site that stores it as
+// MP4 itself: Instagram and Facebook, whose AAC sound rules out WebM.
 export function isVideoFormatCompatible(
   container: VideoContainer,
   vcodec: string,
   acodec: string,
   progressive: boolean,
-  ext = ''
+  ext = '',
+  mp4File = false
 ): boolean {
   if (container === 'mkv') return true
   if (!vcodec) return isNativeContainerSource(container, ext)
+  const storedAsMp4 = container === 'mp4' && mp4File && /^vp0?9/.test(normalized(vcodec))
   return (
-    isVideoCodecCompatible(container, vcodec) &&
+    (isVideoCodecCompatible(container, vcodec) || storedAsMp4) &&
     (!progressive || !acodec || acodec === 'none' || isAudioCodecCompatible(container, acodec))
   )
 }
@@ -141,7 +145,8 @@ export function filterVideoFormatsForContainer(
         format.vcodec,
         format.acodec,
         format.isProgressive,
-        format.ext
+        format.ext,
+        format.mp4File
       ) && (format.isProgressive || !!mergeAudio || videoOnly)
   )
 

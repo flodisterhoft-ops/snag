@@ -163,8 +163,9 @@ export function containerCellHint(
   const suffix = codec ? ` · ${codec}` : ''
   if (role === 'several-audio') return `Recommended for several audio tracks${suffix}`
   if (role === 'recommended') {
-    return everywhere
-      ? `Plays everywhere${suffix}`
+    if (everywhere) return `Plays everywhere${suffix}`
+    return codec === 'VP9'
+      ? 'VP9: plays on Windows, Android and in VLC; iPhones, some TVs and editors may not open it'
       : `${codec}: plays on recent phones and PCs and in VLC; some TVs and editors cannot open it`
   }
   if (role === 'smallest') return `Smallest file${suffix}`

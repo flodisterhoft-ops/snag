@@ -265,6 +265,8 @@
   function videoOk(container, f) {
     if (container === 'mkv') return true
     if (!f.vcodec) return f.ext === (container === 'mp4' ? 'mp4' : 'webm')
+    // An MP4 takes VP9 only from a site that stores it as MP4 itself.
+    if (container === 'mp4' && f.mp4File && /^VP9/i.test(f.vcodec)) return true
     return VIDEO_COMPAT[container].test(f.vcodec)
   }
   function audioOk(container, f) {
@@ -598,9 +600,13 @@
       mkv: 'MKV holds any codec plus several audio tracks and subtitles in one file. Needed for dubs.',
       webm: 'WebM is the open format for VP9 and AV1. Browsers and most players.'
     }
-    // Above 1080p YouTube has no H.264, so an MP4 there holds AV1 (or VP9).
+    // Above 1080p YouTube has no H.264, so an MP4 there holds AV1. Instagram
+    // and Facebook store many of theirs as VP9.
     function containerHint(c, row) {
       const codec = row && row.video && row.video.vcodec
+      if (c === 'mp4' && codec === 'VP9') {
+        return 'MP4 with VP9: plays on Windows, Android and in VLC; iPhones, some TVs and editors may not open it.'
+      }
       if (c === 'mp4' && codec && codec !== 'H.264') {
         return `MP4 with ${codec}: plays on recent phones and PCs and in VLC; some TVs and editors cannot open it.`
       }
