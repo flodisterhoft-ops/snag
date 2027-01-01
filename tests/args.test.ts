@@ -148,6 +148,26 @@ describe('buildDownloadArgs', () => {
     expect(selector).toContain("bv*[vcodec~='^(vp8|vp9|vp0?9|av01)']+ba[acodec~='^(opus|vorbis)']")
   })
 
+  it('brings every video of a playlist close to the quality chosen for the first', () => {
+    const list = (fields: Partial<DownloadRequest>) =>
+      buildDownloadArgs({ ...request, downloadWholePlaylist: true, quality: 1080, ...fields }, settings, { ffmpegLocation: null })
+    const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
+
+    const mp4 = list({})
+    expect(mp4).toContain('--yes-playlist')
+    expect(after(mp4, '-S')).toBe('res:1080,fps,vcodec:h264')
+    expect(after(mp4, '-o')).toBe('C:\\Downloads\\%(playlist_title)s\\%(title)s.%(ext)s')
+    const mkv = list({ mergeContainer: 'mkv' })
+    expect(after(mkv, '-f')).toBe('137+140/bv*+ba/b')
+    expect(after(mkv, '-S')).toBe('res:1080,fps')
+    expect(after(list({ kind: 'audio' }), '-f')).toBe('140/bestaudio/best')
+
+    // A single video is saved exactly as chosen.
+    const single = list({ downloadWholePlaylist: false, mergeContainer: 'mkv' })
+    expect(after(single, '-f')).toBe('137+140')
+    expect(single).not.toContain('-S')
+  })
+
   it('embeds every selected audio language into one video file', () => {
     const args = buildDownloadArgs(
       { ...request, audioFormatIds: ['140-21', '140-0'] },

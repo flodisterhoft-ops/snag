@@ -337,8 +337,30 @@ export async function runYtdlpJson(
     if (e.timedOut) {
       throw new Error('Analysis timed out after 60 seconds. Check your connection and try again.')
     }
+    const videos = readableVideos(e.stdout)
+    if (videos) return videos
     throw new Error(cleanYtdlpError(e.stderr || e.message || 'Unknown error'))
   }
+}
+
+// yt-dlp reports a post that mixes photos and videos as failed, and still
+// lists the videos. Null when there is none.
+export function readableVideos(stdout = ''): unknown {
+  try {
+    const post = JSON.parse(stdout) as { entries?: unknown[] } | null
+    return post?.entries?.some(Boolean) ? post : null
+  } catch {
+    return null
+  }
+}
+
+export const NO_VIDEO = 'No video was found at this link.'
+const PHOTO_ERROR = /No video formats found|There is no video in this post/i
+
+/** True when photos are all that failed; yt-dlp saved the videos of the post. */
+export function onlyPhotosFailed(stderr: string): boolean {
+  const errors = stderr.split(/\r?\n/).filter((line) => /^ERROR:/i.test(line))
+  return errors.length > 0 && errors.every((line) => PHOTO_ERROR.test(line))
 }
 
 // Turn yt-dlp's noisy stderr into a short, human-readable message.
@@ -358,6 +380,7 @@ export function cleanYtdlpError(stderr: string): string {
     }
     return 'This link is not supported.'
   }
+  if (PHOTO_ERROR.test(msg)) return NO_VIDEO
   if (/is not a valid URL/i.test(msg) || /Invalid URL/i.test(msg))
     return 'That does not look like a valid link.'
   if (/Private video/i.test(msg)) return 'This video is private.'

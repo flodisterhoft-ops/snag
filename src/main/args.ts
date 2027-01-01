@@ -33,12 +33,20 @@ export const YOUTUBE_CLIENT_ARGS = ['--extractor-args', YOUTUBE_CLIENTS] as cons
 // used for the download itself, so every analyzed format ID exists there.
 export const YOUTUBE_FAST_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=default'] as const
 
-export function isYouTubeUrl(url: string): boolean {
+function hostMatches(url: string, host: RegExp): boolean {
   try {
-    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(new URL(url).hostname)
+    return host.test(new URL(url).hostname)
   } catch {
     return false
   }
+}
+
+export function isYouTubeUrl(url: string): boolean {
+  return hostMatches(url, /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i)
+}
+
+export function isInstagramUrl(url: string): boolean {
+  return hostMatches(url, /(^|\.)instagram\.com$/i)
 }
 
 // A video pick without audio is a muxed (progressive) stream.
@@ -101,6 +109,7 @@ export function buildDownloadArgs(
 
   if (req.downloadWholePlaylist) args.push('--yes-playlist')
   else args.push('--no-playlist')
+  if (req.playlistItem) args.push('--playlist-items', String(req.playlistItem))
 
   if (ctx.ffmpegLocation) {
     args.push('--ffmpeg-location', ctx.ffmpegLocation)
@@ -134,8 +143,15 @@ export function buildDownloadArgs(
 
   // Output template. Whole-playlist downloads go into a per-playlist subfolder.
   // A trimmed download carries its time range so two cuts of one video coexist.
+  // Instagram calls every video "Video by <account>", and yt-dlp takes a file
+  // of that name for the video itself, so those names carry the video's ID.
   const section = req.section && req.section.end > req.section.start ? req.section : null
-  const namePart = `${settings.filenameTemplate}${section ? ' [%(section_start)d-%(section_end)d]' : ''}.%(ext)s`
+  const sameNames = (isInstagramUrl(req.url) || !!req.playlistItem) && !settings.filenameTemplate.includes('%(id)')
+  const namePart =
+    settings.filenameTemplate +
+    (sameNames ? ' [%(id)s]' : '') +
+    (section ? ' [%(section_start)d-%(section_end)d]' : '') +
+    '.%(ext)s'
   const outTemplate = req.downloadWholePlaylist
     ? join(req.saveDir, '%(playlist_title)s', namePart)
     : join(req.saveDir, namePart)
@@ -169,7 +185,14 @@ export function buildDownloadArgs(
 function buildVideoArgs(req: DownloadRequest, settings: Settings, args: string[]): void {
   const container = req.mergeContainer || settings.preferredVideoContainer
   const selector = buildVideoSelector(req, container)
-  args.push('-f', selector)
+  if (req.downloadWholePlaylist) {
+    // The chosen streams are the first video's. One without them takes the
+    // nearest quality below, and for MP4 the codec that plays everywhere.
+    args.push('-f', `${selector}/bv*+ba/b`)
+    if (req.quality) args.push('-S', `res:${req.quality},fps${container === 'mp4' ? ',vcodec:h264' : ''}`)
+  } else {
+    args.push('-f', selector)
+  }
   if (hasMultipleAudioTracks(req)) {
     args.push('--audio-multistreams')
     // The metadata post-processor writes per-stream language tags; without it
@@ -245,8 +268,9 @@ export function buildVideoSelector(
 }
 
 function buildAudioArgs(req: DownloadRequest, settings: Settings, args: string[]): void {
-  const selector = req.audioFormatId || 'bestaudio/best'
-  args.push('-f', selector)
+  const fallback = 'bestaudio/best'
+  const selector = req.audioFormatId || fallback
+  args.push('-f', req.downloadWholePlaylist ? `${selector}/${fallback}` : selector)
   args.push('--extract-audio')
   const fmt = req.audioOutputFormat || settings.preferredAudioFormat
   args.push('--audio-format', fmt)

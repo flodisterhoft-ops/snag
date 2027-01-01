@@ -51,8 +51,8 @@ A fast, beautiful video & audio downloader for Windows — powered by
 - **Signed-in downloads.** Use your browser's logins (via the Snag extension, Firefox,
   or a cookies.txt) for age-restricted, members-only, and subscriber videos.
 - **SponsorBlock.** Cut or chapter-mark sponsors, intros, outros, and more, per category.
-- **Playlists and batches.** Grab a single video, a whole playlist into its own folder,
-  or paste several links at once.
+- **Playlists and batches.** Grab a single video, every video of a post, a whole playlist
+  into its own folder, or paste several links at once.
 - **Stays out of your way.** Runs in the tray, queue with pause/resume, drag reordering,
   and retry, toasts with Open and Show in folder buttons, a clipboard watch, and a
   global Ctrl+Shift+D shortcut. yt-dlp keeps itself updated. Dark and light themes.

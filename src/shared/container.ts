@@ -7,6 +7,11 @@ export function isVideoOnlySource(info: Pick<MediaInfo, 'videoFormats' | 'audioG
     info.audioGroups.length === 0 && info.videoFormats.every(f => !f.isProgressive && f.acodec === 'none')
 }
 
+/** The number in "1080p": a portrait video goes by its width, as a landscape one does by its height. */
+export function shortSide({ width, height }: { width?: number | null; height?: number | null }): number {
+  return width && height ? Math.min(width, height) : height || width || 0
+}
+
 export const CONTAINER_CODEC_PATTERNS: Record<
   Exclude<VideoContainer, 'mkv'>,
   { video: string; audio: string }

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DownloadRequest, MediaInfo } from '@shared/types'
 import { useStore } from '../store'
 import { Icon, Spinner } from '../components/ui'
 import { MediaCard } from '../components/MediaCard'
-import { FormatPicker, FormatSelection } from '../components/FormatPicker'
+import { VideoStrip, usePost } from '../components/VideoStrip'
+import { FormatPicker, FormatSelection, streamRequest } from '../components/FormatPicker'
 import { DownloadBar } from '../components/DownloadBar'
 
 // Compact browser-handoff dialog: analyze the handed-off link, confirm format
@@ -14,7 +14,7 @@ export function QuickApp(): JSX.Element {
   const [url, setUrl] = useState('')
   const [analyzing, setAnalyzing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [info, setInfo] = useState<MediaInfo | null>(null)
+  const { info, all, strip, open: setInfo, downloads } = usePost()
   const [selection, setSelection] = useState<FormatSelection | null>(null)
   const [saveDir, setSaveDir] = useState('')
   const [done, setDone] = useState(false)
@@ -116,28 +116,22 @@ export function QuickApp(): JSX.Element {
     window.close()
   }
 
+  const chosen = downloads(selection, settings)
+
   const startDownload = async (share: string | undefined | null = null): Promise<void> => {
-    if (!info || !selection || !selection.valid || !saveDir || submittingRef.current) return
+    if (!selection || chosen.length === 0 || !saveDir || submittingRef.current) return
     submittingRef.current = true
     setSubmitting(true)
     setError(null)
-    const request: DownloadRequest = {
-      url: info.url,
-      title: info.title,
-      thumbnail: info.thumbnail,
-      kind: selection.kind,
-      videoFormatId: selection.videoFormatId,
-      audioFormatId: selection.audioFormatId,
-      mergeContainer: selection.mergeContainer,
-      audioLanguage: selection.audioLanguage,
-      audioOutputFormat: selection.audioOutputFormat,
-      shareWhenDone: share !== null ? true : undefined,
-      shareTarget: share !== null ? share : undefined,
-      saveDir,
-      selectionLabel: selection.selectionLabel
-    }
     try {
-      await window.api.enqueue(request)
+      for (const [video, choice] of chosen) {
+        await window.api.enqueue({
+          ...streamRequest(video, choice),
+          shareWhenDone: share !== null ? true : undefined,
+          shareTarget: share !== null ? share : undefined,
+          saveDir
+        })
+      }
       if (settings?.rememberLastChoices && settings.lastKind !== selection.kind) {
         try {
           await updateSettings({ lastKind: selection.kind })
@@ -160,7 +154,7 @@ export function QuickApp(): JSX.Element {
     window.close()
   }
 
-  const canDownload = !!info && !!selection?.valid && !!saveDir && !analyzing && !submitting
+  const canDownload = chosen.length > 0 && !!saveDir && !analyzing && !submitting
 
   return (
     <div className="quick-app">
@@ -233,9 +227,10 @@ export function QuickApp(): JSX.Element {
           <>
             <div className="result-card">
               <MediaCard info={info} />
+              {strip && <VideoStrip {...strip} />}
               <div className="result-section">
                 {settings && (
-                  <FormatPicker info={info} settings={settings} onChange={setSelection} />
+                  <FormatPicker key={info.id} info={info} settings={settings} onChange={setSelection} />
                 )}
               </div>
             </div>
@@ -252,13 +247,13 @@ export function QuickApp(): JSX.Element {
               saveDir={saveDir}
               onChangeFolder={() => void changeFolder()}
               onDownload={() => void startDownload()}
-              onShare={(targetId) => void startDownload(targetId)}
+              onShare={all ? undefined : (targetId) => void startDownload(targetId)}
               disabled={!canDownload}
               busy={submitting}
-              label={submitting ? 'Adding…' : 'Download'}
+              label={submitting ? 'Adding…' : all ? `Download all ${chosen.length}` : 'Download'}
               sub={
                 selection
-                  ? [selection.selectionLabel, selection.sizeLabel].filter(Boolean).join(' · ')
+                  ? [selection.selectionLabel, !all && selection.sizeLabel].filter(Boolean).join(' · ')
                   : null
               }
             />

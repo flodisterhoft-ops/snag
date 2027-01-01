@@ -9,6 +9,14 @@ inside Snag before an update is installed.
 - Instagram's other qualities, including 1080p, can be saved as MP4 too. Those hold VP9, which plays on Windows, Android and in VLC; iPhones, some TVs and editors may not open it. Hover over the format to see which codec you get.
 - The same fix helps Facebook videos that were MKV only or showed no formats, and direct links to an MP4 file.
 - Instagram videos show their length when you are not signed in. Trimming used to treat them as one minute long.
+- A post with several videos shows all of them, in Snag and in Chrome: pick one, or save them all at once. This covers Instagram, X and web pages with more than one video. Photos in the same post are skipped.
+- Fix: a second Instagram video from the same account was taken for the first one and never downloaded, because Instagram gives them all the same title. File names from Instagram now end with the video's ID.
+- Fix: **Whole playlist** saves the whole playlist, each video in the quality you chose or the nearest it has. It used to save a single video into a folder called "NA". A link to a playlist opens within seconds instead of timing out, and canceling keeps the videos that are already finished.
+- Portrait videos go by their usual names: a 1080 × 1920 reel is 1080p. Snag called it 1920p, and the Chrome extension 2K.
+- Fix: on YouTube, Snag sometimes saved the volume-levelled copy of the sound. It now takes the original.
+- Fix: the quick download window saved only the first of several audio languages.
+- Chrome extension: the Snag button works on Instagram when you are signed in. It was missing in the feed and in the reels viewer, and sat on the wrong video in a post with several.
+- Chrome extension: on X, the button on a post that quotes another one opens the video you clicked. It used to open the quoted video.
 
 ## 1.8.18 — 2026-12-26
 

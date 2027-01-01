@@ -1,11 +1,13 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import { isLevelledAudio } from '@shared/container'
+import { isLevelledAudio, shortSide } from '@shared/container'
+import { formatDuration } from '@shared/format'
 import { languageLabel } from '@shared/languages'
-import { YOUTUBE_CLIENT_ARGS, YOUTUBE_FAST_CLIENT_ARGS, isYouTubeUrl } from './args'
+import { YOUTUBE_CLIENT_ARGS, YOUTUBE_FAST_CLIENT_ARGS, isInstagramUrl, isYouTubeUrl } from './args'
 import { AnalysisCache } from './analysisCache'
 import { readMp4Header, remoteBytes, type Mp4Header } from './mp4Header'
 import {
+  NO_VIDEO,
   locateYtdlp,
   runYtdlpJson,
   cleanYtdlpError,
@@ -66,6 +68,11 @@ export interface RawInfo {
   formats?: RawFormat[]
   subtitles?: Record<string, unknown>
   automatic_captions?: Record<string, unknown>
+  // A post, page or playlist: its videos, null where one could not be read
+  // (the photos of a post).
+  entries?: (RawInfo | null)[]
+  playlist_index?: number | null
+  playlist_count?: number | null
 }
 
 function codecFamily(codec: string | undefined): string {
@@ -100,8 +107,7 @@ function pickSize(f: RawFormat): { size: number | null; approx: boolean } {
 }
 
 function qualityLabel(f: RawFormat): string {
-  const resolution =
-    f.width && f.height ? Math.min(f.width, f.height) : f.height ?? f.width
+  const resolution = shortSide(f)
   if (resolution) {
     const fps = f.fps && f.fps >= 50 ? Math.round(f.fps).toString() : ''
     return `${resolution}p${fps}`
@@ -389,7 +395,7 @@ async function getPlaylistInfo(
     if (data._type !== 'playlist') return null
     const count = data.playlist_count ?? (Array.isArray(data.entries) ? data.entries.length : 0)
     if (!count || count < 2) return null
-    return { title: data.title ?? null, count }
+    return { title: data.title ?? null, count, url, direct: /\/playlist\?/i.test(url) }
   } catch {
     return null
   }
@@ -406,24 +412,53 @@ export async function analyze(
   // The playlist probe is a second yt-dlp run; start it alongside the main
   // analysis instead of after it so playlist links do not take twice as long.
   const [raw, playlist] = await Promise.all([
-    analyzeRaw(trimmed, ytdlpOverride, extraArgs).then(describeFiles),
+    analyzeRaw(trimmed, ytdlpOverride, extraArgs),
     getPlaylistInfo(trimmed, ytdlpOverride, extraArgs)
   ])
-  const preview = pickPreview(formats0(raw))
+  const videos = await Promise.all(
+    videosOf(raw).map(async (video) => {
+      const info = toMediaInfo(await describeFiles(video), trimmed, playlist)
+      // Snag downloads a video of a post by its place in the post. YouTube's
+      // have an address of their own, which also downloads faster.
+      if (!raw.entries?.includes(video) || video.extractor_key === 'Youtube') return info
+      return { ...info, url: raw.webpage_url || trimmed, item: video.playlist_index ?? undefined }
+    })
+  )
+  if (videos.length === 0) throw new Error(NO_VIDEO)
+  if (videos.length === 1) return videos[0]
 
-  const formats = raw.formats || []
+  // Instagram gives every video of a post the same title.
+  if (new Set(videos.map((v) => v.title)).size < videos.length) {
+    videos.forEach((v, i) => (v.title += ` (${v.item ?? i + 1})`))
+  }
+  // Its address names the slide on screen: /p/CODE/?img_index=2
+  const slide = Number(/[?&]img_index=(\d+)/.exec(trimmed)?.[1])
+  const more = (raw.playlist_count ?? 0) > (raw.entries?.length ?? 0) || undefined
+  return { ...(videos.find((v) => v.item === slide) ?? videos[0]), items: videos, moreItems: more }
+}
+
+function videosOf(raw: RawInfo): RawInfo[] {
+  if (!raw.entries) return [raw]
+  return raw.entries
+    .flatMap((entry) => (entry ? videosOf(entry) : []))
+    .filter((video) => formats0(video).length > 0)
+}
+
+function toMediaInfo(raw: RawInfo, link: string, playlist: PlaylistInfo | null): MediaInfo {
+  const formats = formats0(raw)
+  const preview = pickPreview(formats)
   const videoFormats = parseVideoFormats(formats, raw.extractor_key)
   const { groups, multiLanguage } = parseAudioGroups(formats, raw.language ?? null)
   const subtitleLanguages = parseSubtitles(raw)
 
   return {
-    url: raw.webpage_url || raw.original_url || trimmed,
+    url: raw.webpage_url || raw.original_url || link,
     id: raw.id,
     title: raw.title || raw.fulltitle || 'Untitled',
     channel: raw.channel ?? null,
     uploader: raw.uploader ?? null,
     durationSeconds: raw.duration ?? null,
-    durationString: raw.duration_string ?? null,
+    durationString: formatDuration(raw.duration) || raw.duration_string || null,
     thumbnail: raw.thumbnail ?? null,
     extractor: raw.extractor_key || raw.extractor || 'unknown',
     isLive: !!raw.is_live,
@@ -437,6 +472,14 @@ export async function analyze(
   }
 }
 
+// How many videos of a post, page or playlist to read. Instagram sends all of
+// them (20 at most) in one answer; elsewhere each can take seconds of its own.
+// A YouTube playlist or channel is read by its first video alone.
+function readLimit(url: string): number {
+  if (isYouTubeUrl(url)) return 1
+  return isInstagramUrl(url) ? 20 : 10
+}
+
 // YouTube links: the fast client set first, the wider one only when the fast
 // run fails or comes back without formats (videos the default clients refuse).
 // Other sites ignore the client argument, so they get a single run.
@@ -445,11 +488,12 @@ async function analyzeRaw(
   ytdlpOverride: string | null | undefined,
   extraArgs: readonly string[]
 ): Promise<RawInfo> {
-  const base = ['-J', '--no-playlist', '--no-warnings', '--ignore-config', ...extraArgs]
+  const items = `1:${readLimit(url)}`
+  const base = ['-J', '--no-playlist', '--playlist-items', items, '--no-warnings', '--ignore-config', ...extraArgs]
   if (isYouTubeUrl(url)) {
     try {
       const fast = (await runYtdlpJson([...base, ...YOUTUBE_FAST_CLIENT_ARGS, url], ytdlpOverride)) as RawInfo
-      if ((fast.formats || []).length > 0) return fast
+      if (videosOf(fast).some((video) => formats0(video).length > 0)) return fast
     } catch {
       /* fall through to the full client set */
     }

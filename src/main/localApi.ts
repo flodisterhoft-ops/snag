@@ -122,7 +122,7 @@ function str(v: unknown, max = 500): string | undefined {
 
 // Build a DownloadRequest from untrusted JSON: whitelist every field, and take
 // the save folder from settings rather than the network.
-function requestFromBody(raw: unknown): DownloadRequest | null {
+export function requestFromBody(raw: unknown): DownloadRequest | null {
   if (typeof raw !== 'object' || raw === null) return null
   const b = raw as Record<string, unknown>
   const url = str(b.url, 2048)
@@ -147,8 +147,11 @@ function requestFromBody(raw: unknown): DownloadRequest | null {
     ? (b.audioOutputFormat as AudioOutputFormat)
     : undefined
 
+  const item = Number(b.playlistItem)
+
   return {
     url,
+    playlistItem: Number.isInteger(item) && item > 0 && item < 1000 ? item : undefined,
     title: str(b.title, 300) || url,
     thumbnail: str(b.thumbnail, 2048) ?? null,
     kind,
