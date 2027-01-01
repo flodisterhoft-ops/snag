@@ -79,9 +79,15 @@ export function isVideoFormatCompatible(
   )
 }
 
+/** YouTube's volume-levelled copy of a track ("140-drc", "251-drc-1"). */
+export function isLevelledAudio(formatId: string): boolean {
+  return /-drc(-|$)/i.test(formatId)
+}
+
 /**
  * Pick audio that can be muxed into the selected output without transcoding.
- * Prefer a native source container (M4A for MP4, WebM for WebM), then bitrate.
+ * Prefer the original over a volume-levelled copy, then a native source
+ * container (M4A for MP4, WebM for WebM), then bitrate.
  * Unknown audio codecs (X/Twitter HLS renditions) pass when the source is
  * already in the target container family.
  */
@@ -100,6 +106,9 @@ export function findCompatibleAudioFormat(
       )
       .map((format, index) => ({ format, index }))
       .sort((a, b) => {
+        const levelledDifference =
+          Number(isLevelledAudio(a.format.formatId)) - Number(isLevelledAudio(b.format.formatId))
+        if (levelledDifference !== 0) return levelledDifference
         const nativeDifference =
           Number(isNativeContainerSource(container, b.format.ext)) -
           Number(isNativeContainerSource(container, a.format.ext))

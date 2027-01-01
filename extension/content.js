@@ -279,12 +279,11 @@
     // An empty ID is the app's extraction fallback for muxed files, not a
     // separate audio stream that can be joined to another video.
     const ok = (group.formats || []).filter((f) => f.formatId && audioOk(container, f))
-    ok.sort((a, b) => {
-      const nativeA = container === 'mp4' ? a.ext === 'm4a' : a.ext === 'webm'
-      const nativeB = container === 'mp4' ? b.ext === 'm4a' : b.ext === 'webm'
-      if (nativeA !== nativeB) return nativeA ? -1 : 1
-      return (b.abr || 0) - (a.abr || 0)
-    })
+    // The app's order: YouTube's volume-levelled copies ("251-drc") last, then
+    // the container's own sound format, then bitrate.
+    const native = { mp4: 'm4a', webm: 'webm' }[container]
+    const rank = (f) => (/-drc(-|$)/i.test(f.formatId) ? 2 : 0) + (f.ext === native ? 0 : 1)
+    ok.sort((a, b) => rank(a) - rank(b) || (b.abr || 0) - (a.abr || 0))
     return ok[0] || null
   }
 

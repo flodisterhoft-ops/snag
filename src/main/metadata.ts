@@ -1,5 +1,6 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
+import { isLevelledAudio } from '@shared/container'
 import { languageLabel } from '@shared/languages'
 import { YOUTUBE_CLIENT_ARGS, YOUTUBE_FAST_CLIENT_ARGS, isYouTubeUrl } from './args'
 import { AnalysisCache } from './analysisCache'
@@ -268,7 +269,11 @@ export function parseAudioGroups(
 
   const groups: AudioLanguageGroup[] = [...byLang.entries()].map(([key, list]) => {
     const language = key === '__default__' ? null : key
-    list.sort((a, b) => (b.abr ?? 0) - (a.abr ?? 0))
+    // The first entry is what the Audio tab downloads.
+    list.sort(
+      (a, b) =>
+        Number(isLevelledAudio(a.formatId)) - Number(isLevelledAudio(b.formatId)) || (b.abr ?? 0) - (a.abr ?? 0)
+    )
     return {
       language,
       languageLabel: language ? languageLabel(language) : 'Original audio',
