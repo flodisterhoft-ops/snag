@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,7 @@ const bytesOf = (file: Buffer): ReadBytes => async (start, length) => {
 const remote = (url: string): ReadBytes => remoteBytes(url, { Referer: 'https://site.test/' }, AbortSignal.timeout(5000))
 
 describe('MP4 header', () => {
-  it('agrees with files FFmpeg writes', async () => {
+  it.skipIf(!existsSync(bin))('agrees with files FFmpeg writes', async () => {
     const make = (name: string, args: string[]): Buffer => {
       const out = join(dir, name)
       execFileSync(bin, ['-hide_banner', '-loglevel', 'error', '-nostdin',
