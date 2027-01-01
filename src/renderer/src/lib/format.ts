@@ -1,17 +1,7 @@
 import type { SpeedUnit } from '@shared/types'
 import { formatSpeed } from '@shared/format'
 
-export { formatBytes } from '@shared/format'
-
-export function formatDuration(seconds: number | null | undefined): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return ''
-  const s = Math.round(seconds)
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const sec = s % 60
-  const pad = (x: number): string => x.toString().padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`
-}
+export { formatBytes, formatDuration } from '@shared/format'
 
 // The unit comes from Settings; unparseable engine output is shown as-is.
 export function formatDownloadSpeed(

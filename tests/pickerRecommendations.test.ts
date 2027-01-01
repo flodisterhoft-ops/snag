@@ -6,7 +6,9 @@ import {
   qualityTierLabel,
   recommendedContainer
 } from '../src/renderer/src/components/FormatPicker'
+import { shortSide } from '../src/shared/container'
 import type { VideoFormat } from '../src/shared/types'
+import { chromeLabel } from './pickers'
 
 const stream = (formatId: string, vcodec: string, megabytes: number) =>
   ({ formatId, vcodec, filesize: megabytes * 1024 ** 2, tbr: megabytes }) as VideoFormat
@@ -19,6 +21,17 @@ describe('quality and container recommendations', () => {
     expect(qualityTierLabel(2160)).toBe('4K')
     expect(qualityTierLabel(1440)).toBe('1440p')
     expect(qualityTierLabel(1080)).toBe('1080p')
+  })
+
+  it('names a portrait video like the landscape one of the same quality', () => {
+    const labels = (width: number | null, height: number) =>
+      [qualityTierLabel(shortSide({ width, height })), chromeLabel({ width, height })]
+    expect(labels(1080, 1920)).toEqual(['1080p', '1080p'])
+    expect(labels(1920, 1080)).toEqual(['1080p', '1080p'])
+    expect(labels(2160, 3840)).toEqual(['4K', '4K'])
+    expect(labels(1920, 800)).toEqual(['800p', '800p'])
+    expect(labels(null, 720)).toEqual(['720p', '720p'])
+    expect(labels(2560, 1440)).toEqual(['1440p', '2K'])
   })
 
   it('does not claim a rounded-size tie is meaningfully smaller', () => {

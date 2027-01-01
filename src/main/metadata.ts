@@ -1,9 +1,13 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
+import { isLevelledAudio, shortSide } from '@shared/container'
+import { formatDuration } from '@shared/format'
 import { languageLabel } from '@shared/languages'
-import { YOUTUBE_CLIENT_ARGS, YOUTUBE_FAST_CLIENT_ARGS, isYouTubeUrl } from './args'
+import { YOUTUBE_CLIENT_ARGS, YOUTUBE_FAST_CLIENT_ARGS, isInstagramUrl, isYouTubeUrl } from './args'
 import { AnalysisCache } from './analysisCache'
+import { readMp4Header, remoteBytes, type Mp4Header } from './mp4Header'
 import {
+  NO_VIDEO,
   locateYtdlp,
   runYtdlpJson,
   cleanYtdlpError,
@@ -42,9 +46,11 @@ export interface RawFormat {
   resolution?: string | null
   url?: string
   protocol?: string
+  container?: string | null
+  http_headers?: Record<string, string>
 }
 
-interface RawInfo {
+export interface RawInfo {
   id: string
   title?: string
   fulltitle?: string
@@ -62,6 +68,11 @@ interface RawInfo {
   formats?: RawFormat[]
   subtitles?: Record<string, unknown>
   automatic_captions?: Record<string, unknown>
+  // A post, page or playlist: its videos, null where one could not be read
+  // (the photos of a post).
+  entries?: (RawInfo | null)[]
+  playlist_index?: number | null
+  playlist_count?: number | null
 }
 
 function codecFamily(codec: string | undefined): string {
@@ -72,7 +83,7 @@ function codecFamily(codec: string | undefined): string {
 function friendlyVcodec(codec: string): string {
   const fam = codecFamily(codec)
   if (fam.startsWith('avc') || fam === 'h264') return 'H.264'
-  if (fam.startsWith('hev') || fam === 'h265') return 'H.265'
+  if (/^(hev|hvc)/.test(fam) || fam === 'h265') return 'H.265'
   if (fam.startsWith('av01') || fam === 'av1') return 'AV1'
   if (fam.startsWith('vp9') || fam === 'vp09') return 'VP9'
   if (fam.startsWith('vp8')) return 'VP8'
@@ -96,8 +107,7 @@ function pickSize(f: RawFormat): { size: number | null; approx: boolean } {
 }
 
 function qualityLabel(f: RawFormat): string {
-  const resolution =
-    f.width && f.height ? Math.min(f.width, f.height) : f.height ?? f.width
+  const resolution = shortSide(f)
   if (resolution) {
     const fps = f.fps && f.fps >= 50 ? Math.round(f.fps).toString() : ''
     return `${resolution}p${fps}`
@@ -142,6 +152,8 @@ export function parseVideoFormats(formats: RawFormat[], extractorKey?: string): 
       // acodec 'none' is an explicit "video only". A fully unknown pair
       // (direct http MP4s) is in practice a muxed progressive file.
       isProgressive: acodecKnown || (!vcodecKnown && f.acodec !== 'none'),
+      // HLS copies call themselves mp4 too, but are not stored as one.
+      mp4File: f.ext === 'mp4' && !/m3u8/i.test(f.protocol || ''),
       qualityLabel: !vcodecKnown && !f.height && !f.width ? 'Original' : qualityLabel(f)
     }
   })
@@ -263,7 +275,11 @@ export function parseAudioGroups(
 
   const groups: AudioLanguageGroup[] = [...byLang.entries()].map(([key, list]) => {
     const language = key === '__default__' ? null : key
-    list.sort((a, b) => (b.abr ?? 0) - (a.abr ?? 0))
+    // The first entry is what the Audio tab downloads.
+    list.sort(
+      (a, b) =>
+        Number(isLevelledAudio(a.formatId)) - Number(isLevelledAudio(b.formatId)) || (b.abr ?? 0) - (a.abr ?? 0)
+    )
     return {
       language,
       languageLabel: language ? languageLabel(language) : 'Original audio',
@@ -379,7 +395,7 @@ async function getPlaylistInfo(
     if (data._type !== 'playlist') return null
     const count = data.playlist_count ?? (Array.isArray(data.entries) ? data.entries.length : 0)
     if (!count || count < 2) return null
-    return { title: data.title ?? null, count }
+    return { title: data.title ?? null, count, url, direct: /\/playlist\?/i.test(url) }
   } catch {
     return null
   }
@@ -399,21 +415,50 @@ export async function analyze(
     analyzeRaw(trimmed, ytdlpOverride, extraArgs),
     getPlaylistInfo(trimmed, ytdlpOverride, extraArgs)
   ])
-  const preview = pickPreview(formats0(raw))
+  const videos = await Promise.all(
+    videosOf(raw).map(async (video) => {
+      const info = toMediaInfo(await describeFiles(video), trimmed, playlist)
+      // Snag downloads a video of a post by its place in the post. YouTube's
+      // have an address of their own, which also downloads faster.
+      if (!raw.entries?.includes(video) || video.extractor_key === 'Youtube') return info
+      return { ...info, url: raw.webpage_url || trimmed, item: video.playlist_index ?? undefined }
+    })
+  )
+  if (videos.length === 0) throw new Error(NO_VIDEO)
+  if (videos.length === 1) return videos[0]
 
-  const formats = raw.formats || []
+  // Instagram gives every video of a post the same title.
+  if (new Set(videos.map((v) => v.title)).size < videos.length) {
+    videos.forEach((v, i) => (v.title += ` (${v.item ?? i + 1})`))
+  }
+  // Its address names the slide on screen: /p/CODE/?img_index=2
+  const slide = Number(/[?&]img_index=(\d+)/.exec(trimmed)?.[1])
+  const more = (raw.playlist_count ?? 0) > (raw.entries?.length ?? 0) || undefined
+  return { ...(videos.find((v) => v.item === slide) ?? videos[0]), items: videos, moreItems: more }
+}
+
+function videosOf(raw: RawInfo): RawInfo[] {
+  if (!raw.entries) return [raw]
+  return raw.entries
+    .flatMap((entry) => (entry ? videosOf(entry) : []))
+    .filter((video) => formats0(video).length > 0)
+}
+
+function toMediaInfo(raw: RawInfo, link: string, playlist: PlaylistInfo | null): MediaInfo {
+  const formats = formats0(raw)
+  const preview = pickPreview(formats)
   const videoFormats = parseVideoFormats(formats, raw.extractor_key)
   const { groups, multiLanguage } = parseAudioGroups(formats, raw.language ?? null)
   const subtitleLanguages = parseSubtitles(raw)
 
   return {
-    url: raw.webpage_url || raw.original_url || trimmed,
+    url: raw.webpage_url || raw.original_url || link,
     id: raw.id,
     title: raw.title || raw.fulltitle || 'Untitled',
     channel: raw.channel ?? null,
     uploader: raw.uploader ?? null,
     durationSeconds: raw.duration ?? null,
-    durationString: raw.duration_string ?? null,
+    durationString: formatDuration(raw.duration) || raw.duration_string || null,
     thumbnail: raw.thumbnail ?? null,
     extractor: raw.extractor_key || raw.extractor || 'unknown',
     isLive: !!raw.is_live,
@@ -427,6 +472,14 @@ export async function analyze(
   }
 }
 
+// How many videos of a post, page or playlist to read. Instagram sends all of
+// them (20 at most) in one answer; elsewhere each can take seconds of its own.
+// A YouTube playlist or channel is read by its first video alone.
+function readLimit(url: string): number {
+  if (isYouTubeUrl(url)) return 1
+  return isInstagramUrl(url) ? 20 : 10
+}
+
 // YouTube links: the fast client set first, the wider one only when the fast
 // run fails or comes back without formats (videos the default clients refuse).
 // Other sites ignore the client argument, so they get a single run.
@@ -435,11 +488,12 @@ async function analyzeRaw(
   ytdlpOverride: string | null | undefined,
   extraArgs: readonly string[]
 ): Promise<RawInfo> {
-  const base = ['-J', '--no-playlist', '--no-warnings', '--ignore-config', ...extraArgs]
+  const items = `1:${readLimit(url)}`
+  const base = ['-J', '--no-playlist', '--playlist-items', items, '--no-warnings', '--ignore-config', ...extraArgs]
   if (isYouTubeUrl(url)) {
     try {
       const fast = (await runYtdlpJson([...base, ...YOUTUBE_FAST_CLIENT_ARGS, url], ytdlpOverride)) as RawInfo
-      if ((fast.formats || []).length > 0) return fast
+      if (videosOf(fast).some((video) => formats0(video).length > 0)) return fast
     } catch {
       /* fall through to the full client set */
     }
@@ -449,6 +503,54 @@ async function analyzeRaw(
 
 function formats0(raw: RawInfo): RawFormat[] {
   return raw.formats || []
+}
+
+// Complete files that yt-dlp lists without their contents: Facebook's sd and
+// hd, a bare .mp4 link, and Instagram's when signed out. Signed in, Instagram
+// labels them with the codec of its separate streams instead. They are the
+// only H.264 a recent reel has.
+function needsHeader(f: RawFormat, extractorKey = ''): boolean {
+  if (!f.url?.startsWith('https:') || f.protocol !== 'https') return false
+  if (!/^(mp4|m4v|mov)$/.test(f.ext || '')) return false
+  if (extractorKey.startsWith('Instagram')) return f.container !== 'mp4_dash'
+  return !f.vcodec && !f.height && !f.width
+}
+
+const MAX_HEADERS = 4
+const HEADER_TIMEOUT_MS = 4000
+
+// Fills in what those files hold, from their own headers. One that cannot be
+// read stays as yt-dlp listed it.
+export async function describeFiles(raw: RawInfo): Promise<RawInfo> {
+  const formats = formats0(raw)
+  const unclear = formats.filter((f) => needsHeader(f, raw.extractor_key))
+  if (unclear.length === 0) return raw
+
+  // Instagram lists one file three times.
+  const byUrl = new Map(unclear.map((f) => [f.url as string, f]))
+  const signal = AbortSignal.timeout(HEADER_TIMEOUT_MS)
+  const headers = new Map<string, Mp4Header>()
+  await Promise.all(
+    [...byUrl].slice(0, MAX_HEADERS).map(async ([url, f]) => {
+      try {
+        headers.set(url, await readMp4Header(remoteBytes(url, f.http_headers ?? {}, signal)))
+      } catch (err) {
+        console.warn('[snag] Could not read a video file header:', (err as Error).message)
+      }
+    })
+  )
+
+  const duration = raw.duration ?? [...headers.values()].find((h) => h.duration)?.duration ?? null
+  return {
+    ...raw,
+    duration,
+    formats: formats.map((f) => {
+      const header = unclear.includes(f) ? headers.get(f.url as string) : undefined
+      if (!header) return f
+      const { vcodec, acodec, width, height } = header
+      return { ...f, vcodec, acodec, width, height }
+    })
+  }
 }
 
 // Shared by the app windows and the extension's loopback API, so a hover

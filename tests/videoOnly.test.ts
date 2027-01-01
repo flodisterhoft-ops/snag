@@ -1,18 +1,9 @@
-import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { parseAudioGroups, parseVideoFormats, type RawFormat } from '../src/main/metadata'
 import { buildVideoSelector } from '../src/main/args'
-import { bestRowFor } from '../src/renderer/src/components/FormatPicker'
 import { isVideoOnlySource } from '../src/shared/container'
-import type { AudioLanguageGroup, MediaInfo, VideoContainer, VideoFormat } from '../src/shared/types'
-
-// Run the same fixtures through the shipped, dependency-free Chrome script.
-const script = readFileSync('extension/content.js', 'utf8')
-const helpers = script.slice(script.indexOf('const VIDEO_COMPAT'), script.indexOf('const PANEL_CSS'))
-const chromeRows = runInNewContext(helpers + '\nrowsForQuality') as (
-  info: MediaInfo, groups: AudioLanguageGroup[], height: number
-) => Array<{ container: VideoContainer; video: VideoFormat; tracks: Array<{ formatId: string }> }>
+import type { MediaInfo } from '../src/shared/types'
+import { checkBoth } from './pickers'
 
 const direct = { format_id: '0', protocol: 'http', ext: 'mp4' }
 const silent = { ...direct, format_id: '360p', width: 640, height: 360, acodec: 'none' }
@@ -26,14 +17,6 @@ function analyze(formats: RawFormat[]) {
     hasMultipleAudioLanguages: multiLanguage,
     videoFormats: parseVideoFormats(formats, 'HTML5MediaEmbed')
   } as MediaInfo
-}
-
-function checkBoth(info: MediaInfo, height: number, container: VideoContainer, groups = info.audioGroups) {
-  const desktop = bestRowFor(container, info, groups, height)
-  const chrome = chromeRows(info, groups, height).find((r) => r.container === container)
-  expect(chrome?.video.formatId).toBe(desktop?.video.formatId)
-  expect(chrome?.tracks.map((f) => f.formatId)).toEqual(desktop?.audioTracks.map((f) => f.formatId))
-  return desktop
 }
 
 describe('video-only downloads', () => {

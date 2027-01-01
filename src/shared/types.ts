@@ -30,6 +30,8 @@ export interface VideoFormat {
   formatNote: string
   dynamicRange: string | null
   isProgressive: boolean
+  // The site stores this stream as an MP4 file.
+  mp4File?: boolean
   qualityLabel: string
 }
 
@@ -64,6 +66,10 @@ export interface SubtitleLang {
 export interface PlaylistInfo {
   title: string | null
   count: number
+  // The address that names the playlist; a video's own does not.
+  url: string
+  // The link is the playlist's own rather than one of its videos'.
+  direct: boolean
 }
 
 export interface MediaInfo {
@@ -86,6 +92,12 @@ export interface MediaInfo {
   // only offers manifests or header-bound URLs.
   previewUrl: string | null
   previewHasAudio: boolean
+  // A video of a post that has several: its place there, photos counted too.
+  item?: number
+  // Every video of such a post, this one included; `moreItems` when the page
+  // has more than Snag read.
+  items?: MediaInfo[]
+  moreItems?: boolean
 }
 
 // Download only part of a video (seconds). `precise` re-encodes around the
@@ -119,8 +131,11 @@ export interface DownloadRequest {
   // audio-only
   audioLanguage?: string | null
   audioOutputFormat?: AudioOutputFormat
-  // playlist
+  // playlist: every video, as close to `quality` (1080 for "1080p") as it comes
   downloadWholePlaylist?: boolean
+  quality?: number
+  // one video of a post that has several (MediaInfo.item)
+  playlistItem?: number
   // trim
   section?: DownloadSection
   // launch the finished file in its default app

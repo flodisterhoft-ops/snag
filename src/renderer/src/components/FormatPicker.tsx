@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import type {
+  DownloadRequest,
   MediaInfo,
   Settings,
   DownloadKind,
@@ -16,7 +17,8 @@ import {
   filterVideoFormatsForContainer,
   findCompatibleAudioFormat,
   formatContainerSource,
-  isVideoOnlySource
+  isVideoOnlySource,
+  shortSide
 } from '@shared/container'
 
 export interface FormatSelection {
@@ -30,7 +32,31 @@ export interface FormatSelection {
   selectionLabel: string
   // Human-readable total size of what will be fetched, when known.
   sizeLabel?: string
+  // The chosen quality and languages, to find the same in another video.
+  lines: number
+  languages: string[]
   valid: boolean
+}
+
+/** The part of a download request that says which streams of which video to save. */
+export function streamRequest(
+  video: MediaInfo,
+  choice: FormatSelection
+): Omit<DownloadRequest, 'saveDir'> {
+  return {
+    url: video.url,
+    playlistItem: video.item,
+    title: video.title,
+    thumbnail: video.thumbnail,
+    kind: choice.kind,
+    videoFormatId: choice.videoFormatId,
+    audioFormatId: choice.audioFormatId,
+    audioFormatIds: choice.audioFormatIds,
+    mergeContainer: choice.mergeContainer,
+    audioLanguage: choice.audioLanguage,
+    audioOutputFormat: choice.audioOutputFormat,
+    selectionLabel: choice.selectionLabel
+  }
 }
 
 const AUDIO_FORMATS: { value: AudioOutputFormat; label: string; hint: string }[] = [
@@ -49,14 +75,16 @@ const EMPTY_ROWS: BestRow[] = []
 
 const groupKey = (lang: string | null): string => lang ?? '__default__'
 
+const groupsByKey = (info: MediaInfo, keys: string[]): AudioLanguageGroup[] =>
+  keys
+    .map((key) => info.audioGroups.find((g) => groupKey(g.language) === key))
+    .filter((g): g is AudioLanguageGroup => !!g)
+
 const baseLang = (code: string): string => code.trim().toLowerCase().split('-')[0]
 
 // Short display code for a track language ("en-US" → "EN").
 function resolutionTier(format: VideoFormat): string | null {
-  const resolution =
-    format.width && format.height
-      ? Math.min(format.width, format.height)
-      : format.height ?? format.width ?? 0
+  const resolution = shortSide(format)
   if (resolution >= 4320) return '8K'
   if (resolution >= 2160) return '4K'
   return null
@@ -66,11 +94,11 @@ function exactResolution(format: VideoFormat): string | undefined {
   return format.width && format.height ? `${format.width}×${format.height}` : undefined
 }
 
-export function qualityTierLabel(height: number): string {
-  if (height <= 0) return 'Best'
-  if (height >= 4320) return '8K'
-  if (height >= 2160) return '4K'
-  return `${height}p`
+export function qualityTierLabel(lines: number): string {
+  if (lines <= 0) return 'Best'
+  if (lines >= 4320) return '8K'
+  if (lines >= 2160) return '4K'
+  return `${lines}p`
 }
 
 export function meaningfullySmallestContainer(rows: BestRow[]): VideoContainer | null {
@@ -163,8 +191,9 @@ export function containerCellHint(
   const suffix = codec ? ` · ${codec}` : ''
   if (role === 'several-audio') return `Recommended for several audio tracks${suffix}`
   if (role === 'recommended') {
-    return everywhere
-      ? `Plays everywhere${suffix}`
+    if (everywhere) return `Plays everywhere${suffix}`
+    return codec === 'VP9'
+      ? 'VP9: plays on Windows, Android and in VLC; iPhones, some TVs and editors may not open it'
       : `${codec}: plays on recent phones and PCs and in VLC; some TVs and editors cannot open it`
   }
   if (role === 'smallest') return `Smallest file${suffix}`
@@ -209,6 +238,54 @@ export function bestRowFor(
   }
 
   return { container, video, audioTracks, totalSize, sizeIsApprox }
+}
+
+const rowsAt = (info: MediaInfo, groups: AudioLanguageGroup[], height: number): BestRow[] =>
+  CONTAINERS.map((c) => bestRowFor(c, info, groups, height)).filter((r): r is BestRow => !!r)
+
+// The heights this video can be saved at, highest first; 0 when unknown.
+function availableHeights(info: MediaInfo, groups: AudioLanguageGroup[]): number[] {
+  const measured = [...new Set(info.videoFormats.map((f) => f.height ?? 0).filter((height) => height > 0))]
+  const available = measured.length > 0 ? measured : info.videoFormats.length > 0 ? [0] : []
+  return available.sort((a, b) => b - a).filter((height) => rowsAt(info, groups, height).length > 0)
+}
+
+// The nearest a video comes to a choice made for another one: at most that
+// quality, in the same file type when it has it.
+export function matchingRow(
+  info: MediaInfo,
+  groups: AudioLanguageGroup[],
+  lines: number,
+  container: VideoContainer,
+  preferred: VideoContainer
+): BestRow | null {
+  const tiers = availableHeights(info, groups).map((height) => rowsAt(info, groups, height))
+  const rows = tiers.find(([row]) => shortSide(row.video) <= lines) ?? tiers[tiers.length - 1] ?? EMPTY_ROWS
+  const fallback = recommendedContainer(rows, groups.length >= 2, preferred)
+  return rows.find((r) => r.container === container) ?? rows.find((r) => r.container === fallback) ?? null
+}
+
+/** The same choice for another video of the post. */
+export function selectionFor(info: MediaInfo, like: FormatSelection, settings: Settings): FormatSelection {
+  const same = groupsByKey(info, like.languages)
+  const groups = same.length > 0 ? same : groupsByKey(info, initialLanguageKeys(info, settings))
+  const audioLanguage = groups[0]?.language ?? null
+  if (like.kind === 'audio') {
+    return { ...like, audioLanguage, audioFormatId: groups[0]?.formats[0]?.formatId, valid: groups.length > 0 }
+  }
+  const preferred = settings.preferredVideoContainer
+  const row = matchingRow(info, groups, like.lines, like.mergeContainer ?? preferred, preferred)
+  if (!row) return { ...like, valid: false }
+  const ids = row.audioTracks.map((f) => f.formatId)
+  return {
+    ...like,
+    audioLanguage,
+    videoFormatId: row.video.formatId,
+    audioFormatId: ids[0],
+    audioFormatIds: ids.length >= 2 ? ids : undefined,
+    mergeContainer: row.container,
+    selectionLabel: `${row.video.qualityLabel} · ${row.container.toUpperCase()}`
+  }
 }
 
 // `children` render in the side column next to the quality table (options,
@@ -264,13 +341,7 @@ export function FormatPicker({
   }
 
   // Groups selected for video downloads, in the user's chosen ranking.
-  const selectedGroups = useMemo(
-    () =>
-      langKeys
-        .map((key) => info.audioGroups.find((g) => groupKey(g.language) === key))
-        .filter((g): g is AudioLanguageGroup => !!g),
-    [info.audioGroups, langKeys]
-  )
+  const selectedGroups = useMemo(() => groupsByKey(info, langKeys), [info, langKeys])
 
   const saveFavoriteLanguages = (): void => {
     const languages = selectedGroups
@@ -306,35 +377,16 @@ export function FormatPicker({
     info.audioGroups[0] ??
     null
 
-  const qualityHeights = useMemo(
-    () => {
-      const measured = [...new Set(info.videoFormats.map((format) => format.height ?? 0).filter((height) => height > 0))]
-      const available = measured.length > 0 ? measured : info.videoFormats.length > 0 ? [0] : []
-      return available
-        .sort((a, b) => b - a)
-        .filter((height) =>
-          CONTAINERS.some((candidate) => !!bestRowFor(candidate, info, selectedGroups, height))
-        )
-    },
-    [info, selectedGroups]
-  )
+  const qualityHeights = useMemo(() => availableHeights(info, selectedGroups), [info, selectedGroups])
   const activeHeight = qualityHeights.includes(selectedHeight)
     ? selectedHeight
     : (qualityHeights[0] ?? 0)
 
   // One best row per achievable container, for every quality tier.
-  const rowsByHeight = useMemo(() => {
-    const map = new Map<number, BestRow[]>()
-    for (const height of qualityHeights) {
-      map.set(
-        height,
-        CONTAINERS.map((c) => bestRowFor(c, info, selectedGroups, height)).filter(
-          (r): r is BestRow => !!r
-        )
-      )
-    }
-    return map
-  }, [info, selectedGroups, qualityHeights])
+  const rowsByHeight = useMemo(
+    () => new Map(qualityHeights.map((height) => [height, rowsAt(info, selectedGroups, height)])),
+    [info, selectedGroups, qualityHeights]
+  )
   const bestRows = rowsByHeight.get(activeHeight) ?? EMPTY_ROWS
 
   const recommendedBestKey = recommendedContainer(
@@ -424,6 +476,8 @@ export function FormatPicker({
           audioFmt === 'best' && source?.filesize
             ? formatBytes(source.filesize, source.filesizeIsApprox)
             : undefined,
+        lines: 0,
+        languages: audioKindGroup ? [groupKey(audioKindGroup.language)] : [],
         valid: hasAudio
       }
     }
@@ -461,6 +515,8 @@ export function FormatPicker({
       mergeContainer: container,
       audioLanguage: selectedGroups[0]?.language ?? null,
       selectionLabel: label,
+      lines: selectedVideo ? shortSide(selectedVideo) : 0,
+      languages: langKeys,
       valid: !!selectedVideo && (videoOnly || selectedVideo.isProgressive || audioTracks.length > 0)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -509,9 +565,9 @@ export function FormatPicker({
 
   // Small print next to a tier name: the exact rendition when the tier hides
   // it (4K → 2160p60), otherwise just a high frame rate.
-  const tierDetail = (height: number, video: VideoFormat): string => {
+  const tierDetail = (lines: number, video: VideoFormat): string => {
     const fps = video.fps && video.fps >= 50 ? Math.round(video.fps) : null
-    if (height >= 2160) return `${height}p${fps ?? ''}`
+    if (lines >= 2160) return `${lines}p${fps ?? ''}`
     return fps ? `${fps} fps` : ''
   }
 
@@ -560,12 +616,13 @@ export function FormatPicker({
                     settings.preferredVideoContainer
                   )
                   const smallest = meaningfullySmallestContainer(rows)
-                  const detail = tierDetail(height, shown.video)
+                  const lines = height && shortSide(shown.video)
+                  const detail = tierDetail(lines, shown.video)
                   const hdr = shown.video.dynamicRange && shown.video.dynamicRange !== 'SDR'
                   return (
                     <div key={height} className={`qt-row ${active ? 'on' : ''}`} role="row">
                       <span className="qt-name" title={exactResolution(shown.video)}>
-                        <strong>{qualityTierLabel(height)}</strong>
+                        <strong>{qualityTierLabel(lines)}</strong>
                         {detail && <em>{detail}</em>}
                         {hdr && <span className="tag tag-hdr">{shown.video.dynamicRange}</span>}
                       </span>
@@ -594,7 +651,7 @@ export function FormatPicker({
                                 : c === smallest
                                   ? 'smallest'
                                   : null,
-                              `${qualityTierLabel(height)} as ${c.toUpperCase()}`
+                              `${qualityTierLabel(lines)} as ${c.toUpperCase()}`
                             )}
                             onClick={() => {
                               setSelectedHeight(height)

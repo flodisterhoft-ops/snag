@@ -16,6 +16,7 @@
   const PANEL_BASE_WIDTH = 300
   const HOST = location.hostname
   const IS_YT = /(^|\.)youtube\.com$/i.test(HOST)
+  const IS_IG = /(^|\.)instagram\.com$/i.test(HOST)
   // The site in the address bar. The right-click switch is per site, and an
   // embedded player (a YouTube or Vimeo frame on a blog) follows the switch
   // of the page it sits in as well as its own.
@@ -95,6 +96,12 @@
     return null
   }
 
+  // The post an Instagram link names, or null for a feed, profile or story.
+  function instagramPost(href) {
+    const post = String(href || '').match(/^(?:https?:\/\/(?:www\.)?instagram\.com)?(?:\/[\w.]+)?\/(p|tv|reels?(?!\/audio\/))\/([\w-]+)/)
+    return post && `https://www.instagram.com/${post[1]}/${post[2]}/`
+  }
+
   // The page URL is not always the video's URL. On X/Twitter the feed itself
   // is not extractable — resolve the enclosing tweet's permalink instead.
   // On YouTube this is null when the page does not say which video is
@@ -130,15 +137,27 @@
     }
     if (/(^|\.)(x\.com|twitter\.com)$/i.test(HOST)) {
       const statusRe = /\/([A-Za-z0-9_]+)\/status\/(\d+)/
-      const article = video && video.closest && video.closest('article')
-      if (article) {
-        for (const a of article.querySelectorAll('a[href*="/status/"]')) {
-          const m = (a.getAttribute('href') || '').match(statusRe)
-          if (m) return `https://${HOST}/${m[1]}/status/${m[2]}`
-        }
+      // A post's date links to it. A post quoted in it has a link as well,
+      // which can come first but holds no text.
+      let article = video && video.closest && video.closest('article')
+      for (; article; article = article.parentElement && article.parentElement.closest('article')) {
+        const links = [...article.querySelectorAll('a[href*="/status/"]')].filter((a) => statusRe.test(a.getAttribute('href')))
+        const own = links.find((a) => a.querySelector('time')) || links.find((a) => a.textContent.trim()) || links[0]
+        const m = own && own.getAttribute('href').match(statusRe)
+        if (m) return `https://${HOST}/${m[1]}/status/${m[2]}`
       }
       const m = location.pathname.match(statusRe)
       if (m) return `https://${HOST}/${m[1]}/status/${m[2]}`
+    }
+    // Instagram's feed wraps a video in its post's link, and the date in every
+    // post links to it too. An ad has neither, so it gets no button.
+    if (IS_IG) {
+      const post = instagramPost(location.href)
+      if (post || /^\/stories\//.test(location.pathname)) return post || location.href
+      const card = video && video.closest('article')
+      const dates = card ? [...card.querySelectorAll('a[href] time')] : []
+      const links = [video, ...dates].map((node) => node && node.closest('a[href]'))
+      return links.reduce((found, a) => found || (a && instagramPost(a.getAttribute('href'))), null)
     }
     // Reddit feeds: the post around the player names the post (new Reddit's
     // shreddit-post, old Reddit's .thing carry its permalink). A video in no
@@ -233,7 +252,11 @@
     return request
   }
 
+  // Instagram's feed and reels are read only on request (the pointer on the
+  // button, or a click): a signed-in account asking about every video that
+  // scrolls past looks like a robot.
   function prefetchAnalysis(video) {
+    if (IS_IG && !/\/(p|reel|tv)\//.test(location.pathname)) return
     const url = resolveTargetUrl(video)
     if (!url || Date.now() < prefetchPausedUntil) return
     if (analysisByUrl.has(url)) return
@@ -265,6 +288,8 @@
   function videoOk(container, f) {
     if (container === 'mkv') return true
     if (!f.vcodec) return f.ext === (container === 'mp4' ? 'mp4' : 'webm')
+    // An MP4 takes VP9 only from a site that stores it as MP4 itself.
+    if (container === 'mp4' && f.mp4File && /^VP9/i.test(f.vcodec)) return true
     return VIDEO_COMPAT[container].test(f.vcodec)
   }
   function audioOk(container, f) {
@@ -277,21 +302,26 @@
     // An empty ID is the app's extraction fallback for muxed files, not a
     // separate audio stream that can be joined to another video.
     const ok = (group.formats || []).filter((f) => f.formatId && audioOk(container, f))
-    ok.sort((a, b) => {
-      const nativeA = container === 'mp4' ? a.ext === 'm4a' : a.ext === 'webm'
-      const nativeB = container === 'mp4' ? b.ext === 'm4a' : b.ext === 'webm'
-      if (nativeA !== nativeB) return nativeA ? -1 : 1
-      return (b.abr || 0) - (a.abr || 0)
-    })
+    // The app's order: YouTube's volume-levelled copies ("251-drc") last, then
+    // the container's own sound format, then bitrate.
+    const native = { mp4: 'm4a', webm: 'webm' }[container]
+    const rank = (f) => (/-drc(-|$)/i.test(f.formatId) ? 2 : 0) + (f.ext === native ? 0 : 1)
+    ok.sort((a, b) => rank(a) - rank(b) || (b.abr || 0) - (a.abr || 0))
     return ok[0] || null
   }
 
-  function qualityLabel(height) {
-    if (height <= 0) return 'Best'
-    if (height >= 4320) return '8K'
-    if (height >= 2160) return '4K'
-    if (height >= 1440) return '2K'
-    return `${height}p`
+  // The number in "1080p": a portrait video goes by its width, as a landscape
+  // one does by its height.
+  function shortSide(f) {
+    return f.width && f.height ? Math.min(f.width, f.height) : f.height || f.width || 0
+  }
+
+  function qualityLabel(lines) {
+    if (lines <= 0) return 'Best'
+    if (lines >= 4320) return '8K'
+    if (lines >= 2160) return '4K'
+    if (lines >= 1440) return '2K'
+    return `${lines}p`
   }
 
   function recommendedRow(rows, multipleAudio, preferred) {
@@ -345,6 +375,33 @@
     return rows
   }
 
+  // The heights this video can be saved at, highest first; 0 when unknown.
+  function availableHeights(info, groups) {
+    const measured = [...new Set((info.videoFormats || []).map((f) => f.height || 0).filter(Boolean))]
+    const base = measured.length ? measured : (info.videoFormats || []).length ? [0] : []
+    return base.sort((a, b) => b - a).filter((height) => rowsForQuality(info, groups, height).length > 0)
+  }
+
+  // The nearest a video comes to a choice made for another one: at most that
+  // quality, in the same file type when it has it.
+  function matchingRow(info, groups, lines, container, preferred) {
+    const tiers = availableHeights(info, groups).map((height) => rowsForQuality(info, groups, height))
+    const rows = tiers.find(([row]) => shortSide(row.video) <= lines) || tiers[tiers.length - 1] || []
+    return rows.find((r) => r.container === container) || recommendedRow(rows, groups.length >= 2, preferred)
+  }
+
+  // Which video of a post the button was on: the one its poster names (X puts
+  // the id there), else the one as long as it, else the slide in Instagram's
+  // address (?img_index=2), else the first.
+  function clickedVideo(items, video, slide) {
+    const named = items.find((item) => String(item.id || '').length > 7 && (video.poster || '').includes(item.id))
+    if (named) return named
+    const off = (item) => Math.abs((item.durationSeconds || 0) - video.duration)
+    const near = items.filter((item) => off(item) < 1).sort((a, b) => off(a) - off(b))
+    const pool = near.length ? near : items
+    return pool.find((item) => item.item === slide) || pool[0]
+  }
+
   // ---------- Panel ----------
 
   const PANEL_CSS = `
@@ -379,6 +436,16 @@
     .dot svg { width: 15px; height: 15px; stroke: #17200a; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
     .x { width: 26px; height: 26px; border: 0; background: none; color: #a7adb7; cursor: pointer; border-radius: 7px; font-size: 14px; flex-shrink: 0; }
     .x:hover { background: rgba(255,255,255,0.08); color: #fff; }
+
+    /* the videos of one post */
+    .strip { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 6px; padding: 10px 12px 2px; margin-bottom: -2px; max-height: 144px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.2) transparent; }
+    .sv { position: relative; aspect-ratio: 1; padding: 0; border: 1px solid rgba(255,255,255,0.13); border-radius: 9px; background: #0f1116; color: #a7adb7; font-size: 11.5px; font-weight: 700; overflow: hidden; cursor: pointer; transition: border-color .13s, box-shadow .13s; }
+    .sv:hover { border-color: rgba(255,255,255,0.3); }
+    .sv:focus-visible { outline: 2px solid #c6f24d; outline-offset: 2px; }
+    .sv.on { border-color: #c6f24d; box-shadow: 0 0 0 1px #c6f24d; }
+    .sv.all.on { background: rgba(198,242,77,0.13); color: #eef0f3; }
+    .sv img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .sv .d { position: absolute; right: 2px; bottom: 2px; padding: 0 3px; border-radius: 4px; background: rgba(0,0,0,0.8); color: #fff; font-size: 9px; line-height: 13px; }
 
     /* segmented Video / Audio */
     .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin: 10px 12px 0; padding: 3px; background: #0f1116; border: 1px solid rgba(255,255,255,0.07); border-radius: 11px; position: relative; }
@@ -539,8 +606,10 @@
     btn.style.visibility = 'hidden'
 
     const pageUrl = (target ? target.url : resolveTargetUrl(video)) || location.href
+    // `post` is what the page holds, `info` the video on screen in the panel;
+    // `all` saves every video of the post the way that one is.
     const state = {
-      info: null, defaults: null, kind: 'video',
+      post: null, info: null, all: false, defaults: null, kind: 'video',
       quality: 0, container: null,
       groups: [], selectedLangs: [],
       audioLang: null, audioFmt: 'mp3',
@@ -598,9 +667,13 @@
       mkv: 'MKV holds any codec plus several audio tracks and subtitles in one file. Needed for dubs.',
       webm: 'WebM is the open format for VP9 and AV1. Browsers and most players.'
     }
-    // Above 1080p YouTube has no H.264, so an MP4 there holds AV1 (or VP9).
+    // Above 1080p YouTube has no H.264, so an MP4 there holds AV1. Instagram
+    // and Facebook store many of theirs as VP9.
     function containerHint(c, row) {
       const codec = row && row.video && row.video.vcodec
+      if (c === 'mp4' && codec === 'VP9') {
+        return 'MP4 with VP9: plays on Windows, Android and in VLC; iPhones, some TVs and editors may not open it.'
+      }
       if (c === 'mp4' && codec && codec !== 'H.264') {
         return `MP4 with ${codec}: plays on recent phones and PCs and in VLC; some TVs and editors cannot open it.`
       }
@@ -634,10 +707,11 @@
     }
     const noMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
 
+    function groupsByKey(info, keys) {
+      return keys.map((key) => (info.audioGroups || []).find((g) => (g.language || '') === key)).filter(Boolean)
+    }
     function selectedGroups() {
-      return state.selectedLangs
-        .map((key) => state.groups.find((g) => (g.language || '') === key))
-        .filter(Boolean)
+      return groupsByKey(state.info, state.selectedLangs)
     }
 
     function hostLabel() {
@@ -651,26 +725,21 @@
       return max > 30 ? Math.round(max) : 0
     }
 
-    function buildHeights() {
-      const info = state.info
-      const measured = [...new Set((info.videoFormats || []).map((f) => f.height || 0).filter(Boolean))]
-      const base = measured.length ? measured : (info.videoFormats || []).length ? [0] : []
-      return base
-        .sort((a, b) => b - a)
-        .filter((height) => rowsForQuality(info, selectedGroups(), height).length > 0)
+    // ----- message screens (loading / not running / error) -----
+    function picture(src) {
+      const img = document.createElement('img')
+      img.alt = ''
+      img.referrerPolicy = 'no-referrer'
+      img.addEventListener('error', () => img.remove())
+      img.src = src
+      return img
     }
 
-    // ----- message screens (loading / not running / error) -----
     function buildHead(title, thumbnail, line) {
       const head = el('div', 'head')
       if (thumbnail) {
         const thumb = el('span', 'thumb')
-        const img = document.createElement('img')
-        img.alt = ''
-        img.referrerPolicy = 'no-referrer'
-        img.addEventListener('error', () => img.remove())
-        img.src = thumbnail
-        thumb.appendChild(img)
+        thumb.appendChild(picture(thumbnail))
         head.appendChild(thumb)
       } else {
         const dot = el('span', 'dot')
@@ -787,6 +856,8 @@
 
     // ----- the picker itself (header stays, middle collapses on download) -----
     function renderReady() {
+      const stripWas = root.querySelector('.strip')
+      const stripTop = stripWas && stripWas.scrollTop
       root.textContent = ''
 
       // Header: thumbnail + title + duration/site.
@@ -796,6 +867,40 @@
       if (isVideoOnlySource(state.info)) line.push('Video only')
       line.push(hostLabel())
       const head = buildHead(state.info.title, state.info.thumbnail || meta.thumbnail, line.join(' · '))
+
+      // A post with several videos: pick one, or all of them.
+      const items = state.post.items || []
+      const strip = el('div', 'strip')
+      strip.setAttribute('role', 'group')
+      strip.setAttribute('aria-label', 'Videos')
+      const allBtn = el('button', 'sv all', (state.post.moreItems ? 'First ' : 'All ') + items.length)
+      allBtn.type = 'button'
+      allBtn.addEventListener('click', () => choose(state.info, true))
+      const itemBtns = items.map((item) => {
+        const b = el('button', 'sv')
+        b.type = 'button'
+        b.title = item.title
+        b.setAttribute('aria-label', item.title)
+        if (item.thumbnail) b.appendChild(picture(item.thumbnail))
+        if (item.durationString) b.appendChild(el('span', 'd num', item.durationString))
+        b.addEventListener('click', () => choose(item, false))
+        return b
+      })
+      strip.append(allBtn, ...itemBtns)
+      function choose(item, all) {
+        if (state.busy) return
+        closeShareFly()
+        state.all = all
+        if (item !== state.info) return showVideo(item)
+        markStrip()
+        updateGo()
+      }
+      function markStrip() {
+        const mark = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)) }
+        mark(allBtn, state.all)
+        itemBtns.forEach((b, i) => mark(b, state.all || items[i] === state.info))
+      }
+      markStrip()
 
       // Middle: Video/Audio toggle + the active view. Collapses while downloading.
       const mid = el('div', 'mid')
@@ -885,10 +990,14 @@
         void enqueue({ shareWhenDone: true, shareTarget: list[0] ? list[0].id : undefined })
       })
 
-      root.append(head, mid, foot)
+      root.append(head, ...(items.length ? [strip] : []), mid, foot)
+      // A long post opens with the video on screen in view, and stays where it
+      // was scrolled to when another one is picked.
+      const chosen = itemBtns[items.indexOf(state.info)]
+      strip.scrollTop = stripTop ?? (chosen ? chosen.offsetTop - 47 : 0)
 
       // ---- resolution + container data for this video ----
-      const heights = buildHeights()
+      const heights = availableHeights(state.info, selectedGroups())
       const rowsByHeight = new Map()
       for (const h of heights) rowsByHeight.set(h, rowsForQuality(state.info, selectedGroups(), h))
 
@@ -903,6 +1012,11 @@
         }
       }
 
+      function qualityName(height) {
+        const row = (rowsByHeight.get(height) || [])[0]
+        return qualityLabel(height && row ? shortSide(row.video) : 0)
+      }
+
       function sizeText(height, container) {
         const rows = rowsByHeight.get(height) || []
         const row = rows.find((r) => r.container === container) || rows[0]
@@ -910,13 +1024,16 @@
       }
 
       function updateGo() {
+        goLabel.textContent = state.busy ? 'Adding…'
+          : state.all ? 'Download all ' + items.filter(requestFor).length : 'Download'
+        shareBtn.style.display = state.all ? 'none' : ''
         if (state.kind === 'video') {
           const rows = rowsByHeight.get(state.quality) || []
           go.disabled = state.busy || !rows.some((r) => r.container === state.container)
           shareBtn.disabled = go.disabled
           goSub.textContent =
-            qualityLabel(state.quality) + ' · ' + (state.container || '').toUpperCase() +
-            ' · ' + sizeText(state.quality, state.container)
+            qualityName(state.quality) + ' · ' + (state.container || '').toUpperCase() +
+            (state.all ? '' : ' · ' + sizeText(state.quality, state.container))
         } else {
           go.disabled = state.busy || !state.groups.length
           shareBtn.disabled = go.disabled
@@ -993,7 +1110,7 @@
           const row = el('div', 'qrow' + (height === state.quality ? ' on' : ''))
           row.setAttribute('role', 'button')
           row.tabIndex = 0
-          const strong = el('strong', null, qualityLabel(height))
+          const strong = el('strong', null, qualityName(height))
           const fps = fpsForHeight(height)
           if (fps) strong.appendChild(el('em', null, String(fps)))
           const q = el('span', 'q')
@@ -1080,18 +1197,20 @@
       aTab.addEventListener('click', () => switchTab('audio'))
 
 
-      // `extra` merges into the request: { shareWhenDone, shareTarget } for the
-      // Share button.
-      async function enqueue(extra) {
-        if (state.busy) return
-        const info = state.info
-        let request
+      // The choice on screen as a request for one of the post's videos: its own
+      // streams, or the nearest it comes to them. Null when it has none.
+      function requestFor(info) {
+        const same = groupsByKey(info, state.kind === 'video' ? state.selectedLangs : [state.audioLang])
+        const groups = same.length ? same : groupsByKey(info, favoriteLanguages(info))
+        const source = { url: info.url, playlistItem: info.item, title: info.title, thumbnail: info.thumbnail }
         if (state.kind === 'video') {
-          const rows = rowsByHeight.get(state.quality) || []
-          const chosen = rows.find((r) => r.container === state.container)
-          if (!chosen) return
-          request = {
-            url: info.url, title: info.title, thumbnail: info.thumbnail,
+          const shown = (rowsByHeight.get(state.quality) || []).find((r) => r.container === state.container)
+          const chosen = info === state.info || !shown
+            ? shown
+            : matchingRow(info, groups, shortSide(shown.video), state.container, state.defaults?.preferredContainer || 'mp4')
+          if (!chosen) return null
+          return {
+            ...source,
             kind: 'video',
             videoFormatId: chosen.video.formatId,
             audioFormatId: chosen.tracks[0] ? chosen.tracks[0].formatId : undefined,
@@ -1104,47 +1223,60 @@
                 ? ' · ' + chosen.tracks.map((t) => LANG_NAMES[langBase(t.language)] || langBase(t.language).toUpperCase()).join(' + ') + ' audio'
                 : '')
           }
-        } else {
-          const group = state.groups.find((g) => (g.language || '') === state.audioLang) || state.groups[0]
-          request = {
-            url: info.url, title: info.title, thumbnail: info.thumbnail,
-            kind: 'audio',
-            audioFormatId: group && group.formats[0] ? group.formats[0].formatId : undefined,
-            audioLanguage: group ? group.language : null,
-            audioOutputFormat: state.audioFmt,
-            selectionLabel: state.audioFmt === 'best' ? 'Original' : state.audioFmt.toUpperCase()
-          }
         }
+        const group = groups[0]
+        return group ? {
+          ...source,
+          kind: 'audio',
+          audioFormatId: group.formats[0] ? group.formats[0].formatId : undefined,
+          audioLanguage: group.language,
+          audioOutputFormat: state.audioFmt,
+          selectionLabel: state.audioFmt === 'best' ? 'Original' : state.audioFmt.toUpperCase()
+        } : null
+      }
 
-        if (extra) Object.assign(request, extra)
+      // `extra` merges into the request: { shareWhenDone, shareTarget } for the
+      // Share button.
+      async function enqueue(extra) {
+        if (state.busy) return
+        const requests = (state.all ? items : [state.info]).map(requestFor)
+        if (!requests.some(Boolean)) return
         state.busy = true
         updateGo()
-        goLabel.textContent = 'Adding…'
 
-        const res = await sendMessage({ type: 'snag:enqueue', request })
+        const added = []
+        let res = null
+        for (const [i, request] of requests.entries()) {
+          if (!request) continue
+          Object.assign(request, extra)
+          res = await sendMessage({ type: 'snag:enqueue', request })
+          if (!res.ok || !res.data || !res.data.ok || !res.data.jobId) break
+          added.push({ jobId: res.data.jobId, request, from: state.all ? itemBtns[i] : null })
+          res = null
+        }
         state.busy = false
         if (!panel || panel.host !== host) return
-        if (res.ok && res.data && res.data.ok && res.data.jobId) {
-          // The thumbnail flies from the panel into the corner toast, which
-          // then follows the download; the panel itself is done.
+        // The thumbnail flies from the panel into the corner toast, which
+        // then follows the download; the panel itself is done.
+        for (const { jobId, request, from } of added) {
           trackDownload(
-            res.data.jobId,
+            jobId,
             {
-              title: info.title || meta.title,
-              thumbnail: info.thumbnail || meta.thumbnail,
+              title: request.title || meta.title,
+              thumbnail: request.thumbnail || meta.thumbnail,
               label: request.selectionLabel + (request.shareWhenDone ? ' · then share' : '')
             },
-            head.querySelector('.thumb') || head.querySelector('.dot')
+            from || head.querySelector('.thumb') || head.querySelector('.dot')
           )
+        }
+        if (!res) {
           closePanel()
         } else if (res.error === 'extension') {
           renderPageReloadRequired()
         } else if (res.error === 'not-running') {
-          goLabel.textContent = 'Download'
           updateGo()
           launchSnag()
         } else {
-          goLabel.textContent = 'Download'
           updateGo()
           renderError((res.data && res.data.error) || 'Could not add the download.')
         }
@@ -1204,38 +1336,45 @@
         renderError((data && data.error) || 'Could not read this video.')
         return
       }
-      state.info = data.info
+      state.post = data.info
+      state.all = false
       state.defaults = defaultsRes.ok ? defaultsRes.data : null
-      state.groups = data.info.audioGroups || []
+      const prefAudio = state.defaults?.preferredAudioFormat
+      state.audioFmt = ['mp3', 'm4a', 'opus', 'best'].includes(prefAudio) ? prefAudio : 'mp3'
+      const slide = Number(new URLSearchParams(location.search).get('img_index'))
+      showVideo(data.info.items ? clickedVideo(data.info.items, video || {}, slide) : data.info)
+    }
 
-      // Languages that get merged as switchable tracks come from the app's
-      // saved favorites — the panel no longer asks; it just applies them.
+    // Languages that get merged as switchable tracks come from the app's
+    // saved favorites — the panel no longer asks; it just applies them.
+    function favoriteLanguages(info) {
+      const groups = info.audioGroups || []
       const favs = (state.defaults?.favorites || ['en']).map(langBase)
       const picked = []
       for (const base of favs) {
-        const g = state.groups.find((x) => x.language && langBase(x.language) === base)
+        const g = groups.find((x) => x.language && langBase(x.language) === base)
         if (g && !picked.includes(g.language || '')) picked.push(g.language || '')
       }
       if (picked.length && !state.defaults?.multiAudioEnabled) picked.splice(1)
-      if (!picked.length && state.groups.length) {
-        const def = state.groups.find((g) => langBase(g.language) === 'en') ||
-          state.groups.find((g) => g.isDefault) || state.groups[0]
+      if (!picked.length && groups.length) {
+        const def = groups.find((g) => langBase(g.language) === 'en') || groups.find((g) => g.isDefault) || groups[0]
         picked.push(def.language || '')
       }
-      state.selectedLangs = picked
-      state.audioLang = picked[0] ?? null
+      return picked
+    }
+
+    function showVideo(info) {
+      state.info = info
+      state.groups = info.audioGroups || []
+      state.selectedLangs = favoriteLanguages(info)
+      state.audioLang = state.selectedLangs[0] ?? null
 
       // Default to the top resolution; pick the container Snag recommends
       // (MKV when merging 2+ languages, otherwise MP4 / the saved preference).
-      const heights = buildHeights()
-      state.quality = heights[0] || 0
+      state.quality = availableHeights(info, selectedGroups())[0] || 0
       const topRows = rowsForQuality(state.info, selectedGroups(), state.quality)
       const rec = recommendedRow(topRows, selectedGroups().length >= 2, state.defaults?.preferredContainer || 'mp4')
       state.container = rec ? rec.container : (topRows[0] && topRows[0].container) || null
-
-      const prefAudio = state.defaults?.preferredAudioFormat
-      state.audioFmt = ['mp3', 'm4a', 'opus', 'best'].includes(prefAudio) ? prefAudio : 'mp3'
-
       state.kind = 'video'
       renderReady()
       requestAnimationFrame(() => root.focus({ preventScroll: true }))
@@ -1495,6 +1634,9 @@
     return inset
   }
 
+  // Boxes to look through around a video. Instagram wraps its videos in 17.
+  const MAX_NESTING = 40
+
   // The element that holds a video together with its own overlay controls:
   // YouTube's player box (the whole miniplayer, whose resize strip runs
   // along the picture's top edge), elsewhere the outermost ancestor that is
@@ -1504,9 +1646,12 @@
     if (yt) return yt
     const v = video.getBoundingClientRect()
     let box = composedParent(video) || video
-    for (let node = composedParent(video), i = 0; node && i < 6; node = composedParent(node), i++) {
+    for (let node = composedParent(video), i = 0; node && i < MAX_NESTING; node = composedParent(node), i++) {
       const r = node.getBoundingClientRect()
-      if (r.width > v.width + 60 || r.height > v.height + 160) break
+      // Further out only wrappers of the video's own size still belong to it.
+      const near = i < 6
+      if (!near && node === document.body) break
+      if (r.width > v.width + (near ? 60 : 4) || r.height > v.height + (near ? 160 : 4)) break
       box = node
     }
     return box
@@ -1561,7 +1706,7 @@
   // Corner radius of the player where the tab sits, so the tab's outer
   // corner follows the rounded edge instead of poking out of it.
   function cornerRadius(video, rect, corner) {
-    for (let node = video, i = 0; node && i < 8; node = composedParent(node), i++) {
+    for (let node = video, i = 0; node && i < MAX_NESTING; node = composedParent(node), i++) {
       const r = node.getBoundingClientRect()
       const alignedX = corner === 'right' ? Math.abs(r.right - rect.right) < 2 : Math.abs(r.left - rect.left) < 2
       if (!alignedX || Math.abs(r.top - rect.top) > 2) continue
@@ -1572,6 +1717,17 @@
     return 0
   }
 
+  // Whether a box holds the fixed and absolutely placed boxes inside it even
+  // without being positioned itself.
+  function anchorsPlaced(style) {
+    return (
+      [style.transform, style.translate, style.rotate, style.scale, style.filter, style.backdropFilter, style.perspective].some((v) => v && v !== 'none') ||
+      /transform|translate|rotate|scale|filter|perspective/.test(style.willChange) ||
+      /layout|paint|strict|content/.test(style.contain) ||
+      style.contentVisibility === 'auto'
+    )
+  }
+
   // The part of a video that can actually be seen: hover previews and some
   // players crop a larger <video> behind an overflow-hidden frame, and the
   // button belongs in the corner of the visible picture, not the hidden one.
@@ -1579,13 +1735,18 @@
     const b = video.getBoundingClientRect()
     const r = { left: b.left, top: b.top, right: b.right, bottom: b.bottom }
     // A fixed player (a news site's floating mini player) is not clipped by
-    // the page it floats above, only by its own frame.
-    let escaped = getComputedStyle(video).position === 'fixed'
+    // the page it floats above, only by its own frame; an absolutely placed one
+    // only from the box it is placed in outwards. The page's own scrolling
+    // (body) clips nothing.
+    let position = getComputedStyle(video).position
     let node = composedParent(video)
-    for (let i = 0; node && i < 8 && !escaped; i++, node = composedParent(node)) {
+    for (let i = 0; node && node !== document.body && i < MAX_NESTING; i++, node = composedParent(node)) {
       const style = getComputedStyle(node)
-      if (style.position === 'fixed') escaped = true
-      if (style.overflowX === 'visible' && style.overflowY === 'visible' && style.clipPath === 'none') continue
+      const holds =
+        (position !== 'absolute' && position !== 'fixed') || (position === 'absolute' && style.position !== 'static') || anchorsPlaced(style)
+      if (holds) position = style.position
+      const clips = holds && (style.overflowX !== 'visible' || style.overflowY !== 'visible')
+      if (!clips && style.clipPath === 'none') continue
       const c = node.getBoundingClientRect()
       if (c.width === 0 || c.height === 0) continue
       r.left = Math.max(r.left, c.left)
@@ -1728,7 +1889,7 @@
   const TOAST_CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
-    .list { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+    .list { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; scrollbar-width: none; }
     .card {
       width: 300px; display: flex; gap: 10px; align-items: center; padding: 9px 10px;
       background: linear-gradient(180deg, #191c23, #14161c); color: #eef0f3;
@@ -1826,6 +1987,12 @@
   function placeToasts() {
     if (!toastHost || !toastHost.isConnected || !toastList) return
     const scale = uiScale()
+    // Every video of a long post at once: the cards scroll instead of running
+    // off the top of the window.
+    const room = (innerHeight - 32) / scale
+    const many = toastList.scrollHeight > room
+    toastList.style.maxHeight = many ? room + 'px' : ''
+    toastList.style.overflowY = many ? 'auto' : ''
     const box = toastList.getBoundingClientRect()
     const width = Math.max(box.width, 300 * scale)
     const height = Math.max(box.height, 56 * scale)

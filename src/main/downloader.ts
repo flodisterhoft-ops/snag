@@ -13,7 +13,7 @@ import {
 import { basename, dirname, extname, join } from 'path'
 import { app } from 'electron'
 import { loadSettings } from './settings'
-import { locateYtdlp, ffmpegDir, locateAria2c, cleanYtdlpError, ytdlpChildEnv } from './ytdlp'
+import { locateYtdlp, ffmpegDir, locateAria2c, cleanYtdlpError, onlyPhotosFailed, ytdlpChildEnv } from './ytdlp'
 import { buildDownloadArgs, PROGRESS_PREFIX } from './args'
 import { cookieArgs } from './cookies'
 import { notifyComplete, notifyError } from './notify'
@@ -519,10 +519,18 @@ export class DownloadManager extends EventEmitter {
     const destinations: string[] = []
     this.destinations.set(job.id, destinations)
     let finalPath: string | null = null
+    let lastSaved: string | null = null
     let stderrBuf = ''
     let stdoutRest = ''
 
     const consume = (line: string): void => {
+      // The next video of a playlist or post. Those before it are finished:
+      // canceling only cleans up after the one in progress.
+      if (/^\[download\] Downloading item \d+ of \d+/.test(line)) {
+        lastSaved = finalPath || destinations[destinations.length - 1] || lastSaved
+        finalPath = null
+        destinations.length = 0
+      }
       const res = this.handleStdoutLine(job.id, line)
       if (res.destination) destinations.push(res.destination)
       if (res.finalPath) {
@@ -579,10 +587,10 @@ export class DownloadManager extends EventEmitter {
 
       this.destinations.delete(job.id)
 
-      if (code === 0) {
-        const reported = finalPath || destinations[destinations.length - 1] || null
-        // A name the console could not print faithfully still finds its file.
-        const path = reported && !existsSync(reported) ? (findRenamedFile(reported) ?? reported) : reported
+      const reported = finalPath || destinations[destinations.length - 1] || lastSaved
+      // A name the console could not print faithfully still finds its file.
+      const path = reported && !existsSync(reported) ? (findRenamedFile(reported) ?? reported) : reported
+      if (code === 0 || (path && existsSync(path) && onlyPhotosFailed(stderrBuf))) {
         // Batch downloads were queued by URL only; the finished file names them.
         const request =
           path && job.request.title === job.request.url
@@ -594,7 +602,8 @@ export class DownloadManager extends EventEmitter {
           progress: 100,
           speed: null,
           eta: null,
-          sizeLabel: fileSizeLabel(path) ?? job.sizeLabel,
+          // The last file's size says nothing about a whole playlist.
+          sizeLabel: lastSaved && lastSaved !== reported ? null : (fileSizeLabel(path) ?? job.sizeLabel),
           filepath: path,
           completedAt: Date.now()
         })
@@ -609,7 +618,9 @@ export class DownloadManager extends EventEmitter {
           void shareFile(path, job.request.shareTarget).catch(() => {})
         }
       } else {
-        const msg = cleanYtdlpError(stderrBuf || 'Download failed.')
+        const reason = cleanYtdlpError(stderrBuf || 'Download failed.')
+        const missing = job.request.downloadWholePlaylist && reported ? stderrBuf.match(/^ERROR:/gm)?.length : 0
+        const msg = missing ? `${missing} of the videos could not be saved: ${reason}` : reason
         this.update(job.id, { status: 'error', errorMessage: msg, speed: null, eta: null })
         notifyError(this.jobs.get(job.id)!, loadSettings().notificationsEnabled)
       }
@@ -666,7 +677,8 @@ export class DownloadManager extends EventEmitter {
       speed: cleanField(parts[1]),
       eta: cleanField(parts[2]),
       sizeLabel: normalizeSize(cleanField(parts[3])),
-      itemLabel: buildItemLabel(parts[4], parts[5])
+      // One video picked from a post is not "Item 2 of 1".
+      itemLabel: this.jobs.get(id)?.request.playlistItem ? null : buildItemLabel(parts[4], parts[5])
     }
     if (progress != null) patch.progress = progress
     this.update(id, patch)

@@ -7,6 +7,11 @@ export function isVideoOnlySource(info: Pick<MediaInfo, 'videoFormats' | 'audioG
     info.audioGroups.length === 0 && info.videoFormats.every(f => !f.isProgressive && f.acodec === 'none')
 }
 
+/** The number in "1080p": a portrait video goes by its width, as a landscape one does by its height. */
+export function shortSide({ width, height }: { width?: number | null; height?: number | null }): number {
+  return width && height ? Math.min(width, height) : height || width || 0
+}
+
 export const CONTAINER_CODEC_PATTERNS: Record<
   Exclude<VideoContainer, 'mkv'>,
   { video: string; audio: string }
@@ -60,24 +65,34 @@ export function isAudioCodecCompatible(container: VideoContainer, codec: string)
 // eventual audio codec, so only validate audio for progressive (muxed) rows.
 // Sources with unknown codecs (X/Twitter's direct MP4 variants) count as
 // compatible when they are already stored in the target container family.
+// VP9 is WebM's codec, so an MP4 takes it only from a site that stores it as
+// MP4 itself: Instagram and Facebook, whose AAC sound rules out WebM.
 export function isVideoFormatCompatible(
   container: VideoContainer,
   vcodec: string,
   acodec: string,
   progressive: boolean,
-  ext = ''
+  ext = '',
+  mp4File = false
 ): boolean {
   if (container === 'mkv') return true
   if (!vcodec) return isNativeContainerSource(container, ext)
+  const storedAsMp4 = container === 'mp4' && mp4File && /^vp0?9/.test(normalized(vcodec))
   return (
-    isVideoCodecCompatible(container, vcodec) &&
+    (isVideoCodecCompatible(container, vcodec) || storedAsMp4) &&
     (!progressive || !acodec || acodec === 'none' || isAudioCodecCompatible(container, acodec))
   )
 }
 
+/** YouTube's volume-levelled copy of a track ("140-drc", "251-drc-1"). */
+export function isLevelledAudio(formatId: string): boolean {
+  return /-drc(-|$)/i.test(formatId)
+}
+
 /**
  * Pick audio that can be muxed into the selected output without transcoding.
- * Prefer a native source container (M4A for MP4, WebM for WebM), then bitrate.
+ * Prefer the original over a volume-levelled copy, then a native source
+ * container (M4A for MP4, WebM for WebM), then bitrate.
  * Unknown audio codecs (X/Twitter HLS renditions) pass when the source is
  * already in the target container family.
  */
@@ -96,6 +111,9 @@ export function findCompatibleAudioFormat(
       )
       .map((format, index) => ({ format, index }))
       .sort((a, b) => {
+        const levelledDifference =
+          Number(isLevelledAudio(a.format.formatId)) - Number(isLevelledAudio(b.format.formatId))
+        if (levelledDifference !== 0) return levelledDifference
         const nativeDifference =
           Number(isNativeContainerSource(container, b.format.ext)) -
           Number(isNativeContainerSource(container, a.format.ext))
@@ -141,7 +159,8 @@ export function filterVideoFormatsForContainer(
         format.vcodec,
         format.acodec,
         format.isProgressive,
-        format.ext
+        format.ext,
+        format.mp4File
       ) && (format.isProgressive || !!mergeAudio || videoOnly)
   )
 
