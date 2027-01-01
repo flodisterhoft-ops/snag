@@ -16,6 +16,7 @@
   const PANEL_BASE_WIDTH = 300
   const HOST = location.hostname
   const IS_YT = /(^|\.)youtube\.com$/i.test(HOST)
+  const IS_IG = /(^|\.)instagram\.com$/i.test(HOST)
   // The site in the address bar. The right-click switch is per site, and an
   // embedded player (a YouTube or Vimeo frame on a blog) follows the switch
   // of the page it sits in as well as its own.
@@ -95,6 +96,12 @@
     return null
   }
 
+  // The post an Instagram link names, or null for a feed, profile or story.
+  function instagramPost(href) {
+    const post = String(href || '').match(/^(?:https?:\/\/(?:www\.)?instagram\.com)?(?:\/[\w.]+)?\/(p|tv|reels?(?!\/audio\/))\/([\w-]+)/)
+    return post && `https://www.instagram.com/${post[1]}/${post[2]}/`
+  }
+
   // The page URL is not always the video's URL. On X/Twitter the feed itself
   // is not extractable — resolve the enclosing tweet's permalink instead.
   // On YouTube this is null when the page does not say which video is
@@ -130,15 +137,27 @@
     }
     if (/(^|\.)(x\.com|twitter\.com)$/i.test(HOST)) {
       const statusRe = /\/([A-Za-z0-9_]+)\/status\/(\d+)/
-      const article = video && video.closest && video.closest('article')
-      if (article) {
-        for (const a of article.querySelectorAll('a[href*="/status/"]')) {
-          const m = (a.getAttribute('href') || '').match(statusRe)
-          if (m) return `https://${HOST}/${m[1]}/status/${m[2]}`
-        }
+      // A post's date links to it. A post quoted in it has a link as well,
+      // which can come first but holds no text.
+      let article = video && video.closest && video.closest('article')
+      for (; article; article = article.parentElement && article.parentElement.closest('article')) {
+        const links = [...article.querySelectorAll('a[href*="/status/"]')].filter((a) => statusRe.test(a.getAttribute('href')))
+        const own = links.find((a) => a.querySelector('time')) || links.find((a) => a.textContent.trim()) || links[0]
+        const m = own && own.getAttribute('href').match(statusRe)
+        if (m) return `https://${HOST}/${m[1]}/status/${m[2]}`
       }
       const m = location.pathname.match(statusRe)
       if (m) return `https://${HOST}/${m[1]}/status/${m[2]}`
+    }
+    // Instagram's feed wraps a video in its post's link, and the date in every
+    // post links to it too. An ad has neither, so it gets no button.
+    if (IS_IG) {
+      const post = instagramPost(location.href)
+      if (post || /^\/stories\//.test(location.pathname)) return post || location.href
+      const card = video && video.closest('article')
+      const dates = card ? [...card.querySelectorAll('a[href] time')] : []
+      const links = [video, ...dates].map((node) => node && node.closest('a[href]'))
+      return links.reduce((found, a) => found || (a && instagramPost(a.getAttribute('href'))), null)
     }
     // Reddit feeds: the post around the player names the post (new Reddit's
     // shreddit-post, old Reddit's .thing carry its permalink). A video in no
@@ -233,7 +252,11 @@
     return request
   }
 
+  // Instagram's feed and reels are read only on request (the pointer on the
+  // button, or a click): a signed-in account asking about every video that
+  // scrolls past looks like a robot.
   function prefetchAnalysis(video) {
+    if (IS_IG && !/\/(p|reel|tv)\//.test(location.pathname)) return
     const url = resolveTargetUrl(video)
     if (!url || Date.now() < prefetchPausedUntil) return
     if (analysisByUrl.has(url)) return
@@ -1500,6 +1523,9 @@
     return inset
   }
 
+  // Boxes to look through around a video. Instagram wraps its videos in 17.
+  const MAX_NESTING = 40
+
   // The element that holds a video together with its own overlay controls:
   // YouTube's player box (the whole miniplayer, whose resize strip runs
   // along the picture's top edge), elsewhere the outermost ancestor that is
@@ -1509,9 +1535,12 @@
     if (yt) return yt
     const v = video.getBoundingClientRect()
     let box = composedParent(video) || video
-    for (let node = composedParent(video), i = 0; node && i < 6; node = composedParent(node), i++) {
+    for (let node = composedParent(video), i = 0; node && i < MAX_NESTING; node = composedParent(node), i++) {
       const r = node.getBoundingClientRect()
-      if (r.width > v.width + 60 || r.height > v.height + 160) break
+      // Further out only wrappers of the video's own size still belong to it.
+      const near = i < 6
+      if (!near && node === document.body) break
+      if (r.width > v.width + (near ? 60 : 4) || r.height > v.height + (near ? 160 : 4)) break
       box = node
     }
     return box
@@ -1566,7 +1595,7 @@
   // Corner radius of the player where the tab sits, so the tab's outer
   // corner follows the rounded edge instead of poking out of it.
   function cornerRadius(video, rect, corner) {
-    for (let node = video, i = 0; node && i < 8; node = composedParent(node), i++) {
+    for (let node = video, i = 0; node && i < MAX_NESTING; node = composedParent(node), i++) {
       const r = node.getBoundingClientRect()
       const alignedX = corner === 'right' ? Math.abs(r.right - rect.right) < 2 : Math.abs(r.left - rect.left) < 2
       if (!alignedX || Math.abs(r.top - rect.top) > 2) continue
@@ -1577,6 +1606,17 @@
     return 0
   }
 
+  // Whether a box holds the fixed and absolutely placed boxes inside it even
+  // without being positioned itself.
+  function anchorsPlaced(style) {
+    return (
+      [style.transform, style.translate, style.rotate, style.scale, style.filter, style.backdropFilter, style.perspective].some((v) => v && v !== 'none') ||
+      /transform|translate|rotate|scale|filter|perspective/.test(style.willChange) ||
+      /layout|paint|strict|content/.test(style.contain) ||
+      style.contentVisibility === 'auto'
+    )
+  }
+
   // The part of a video that can actually be seen: hover previews and some
   // players crop a larger <video> behind an overflow-hidden frame, and the
   // button belongs in the corner of the visible picture, not the hidden one.
@@ -1584,13 +1624,18 @@
     const b = video.getBoundingClientRect()
     const r = { left: b.left, top: b.top, right: b.right, bottom: b.bottom }
     // A fixed player (a news site's floating mini player) is not clipped by
-    // the page it floats above, only by its own frame.
-    let escaped = getComputedStyle(video).position === 'fixed'
+    // the page it floats above, only by its own frame; an absolutely placed one
+    // only from the box it is placed in outwards. The page's own scrolling
+    // (body) clips nothing.
+    let position = getComputedStyle(video).position
     let node = composedParent(video)
-    for (let i = 0; node && i < 8 && !escaped; i++, node = composedParent(node)) {
+    for (let i = 0; node && node !== document.body && i < MAX_NESTING; i++, node = composedParent(node)) {
       const style = getComputedStyle(node)
-      if (style.position === 'fixed') escaped = true
-      if (style.overflowX === 'visible' && style.overflowY === 'visible' && style.clipPath === 'none') continue
+      const holds =
+        (position !== 'absolute' && position !== 'fixed') || (position === 'absolute' && style.position !== 'static') || anchorsPlaced(style)
+      if (holds) position = style.position
+      const clips = holds && (style.overflowX !== 'visible' || style.overflowY !== 'visible')
+      if (!clips && style.clipPath === 'none') continue
       const c = node.getBoundingClientRect()
       if (c.width === 0 || c.height === 0) continue
       r.left = Math.max(r.left, c.left)
